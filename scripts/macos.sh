@@ -59,12 +59,13 @@ iconutil -c icns "$resources/Studio.iconset" -o "$resources/Studio.icns"
 mv "$resources/Studio.iconset" "$work/"
 # Local ad-hoc signature only. Do not re-sign or rewrite the pinned SOPS binary.
 # MacOS is reserved for native code. Keep the .NET probing paths via relative links.
+# The apphost resolves the managed DLL symlink before probing for libhostpolicy.
 mkdir -p "$resources/runtime"
 for entry in "$bin/"*; do
   leaf=$(basename "$entry")
   case "$leaf" in
     Skopka.Studio) continue ;;
-    *.dylib) codesign --force --sign - "$entry"; continue ;;
+    *.dylib) codesign --force --sign - "$entry" ;;
   esac
   mv "$entry" "$resources/runtime/$leaf"
   ln -s "../Resources/runtime/$leaf" "$entry"
@@ -86,8 +87,8 @@ ditto -c -k --keepParent "$app" "$dist/$name-Portable.zip"
 hdiutil create -ov -format UDZO -volname "Skopka Studio" -srcfolder "$app" "$PWD/bin/Skopka-Studio-$rid.dmg"
 
 # Sign the installed variant after adding its marker. Keep it out of the portable archive.
-cp scripts/package-version.txt "$resources/studio.install"
-ln -s ../Resources/studio.install "$bin/studio.install"
+cp scripts/package-version.txt "$resources/runtime/studio.install"
+ln -s ../Resources/runtime/studio.install "$bin/studio.install"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 pkgbuild --component "$app" --install-location /Applications --identifier ru.skopka.studio --version "${version/-beta./.}" "$dist/$name.pkg"
