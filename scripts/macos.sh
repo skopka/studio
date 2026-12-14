@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo "Run on macOS with Xcode Command Line Tools and .NET 10 SDK."; exit 1; }
-case "$(uname -m)" in
+host=$(uname -m)
+target=${TARGET_ARCH:-$host}
+case "$target" in
   arm64)
     arch=arm64
     rid=osx-arm64
@@ -35,12 +37,14 @@ for tool in age age-keygen age-plugin-batchpass; do
 done
 chmod 755 "$work/tools/"*
 export PATH="$work/tools:$PATH"
-dotnet build tests/Skopka.Smoke.csproj -c Release -o "$work/tests"
-cp "$work/tools/"* "$work/tests/"
-# Keep Unix socket paths under Darwin's sockaddr_un limit.
-test_tmp=$(mktemp -d /tmp/skopka.XXXXXXXX)
-trap 'rmdir "$test_tmp" 2>/dev/null || true' EXIT
-TMPDIR="$test_tmp/" dotnet "$work/tests/Skopka.Smoke.dll"
+if [[ "$target" == "$host" ]]; then
+  dotnet build tests/Skopka.Smoke.csproj -c Release -o "$work/tests"
+  cp "$work/tools/"* "$work/tests/"
+  # Keep Unix socket paths under Darwin's sockaddr_un limit.
+  test_tmp=$(mktemp -d /tmp/skopka.XXXXXXXX)
+  trap 'rmdir "$test_tmp" 2>/dev/null || true' EXIT
+  TMPDIR="$test_tmp/" dotnet "$work/tests/Skopka.Smoke.dll"
+fi
 dotnet publish Skopka.Studio.csproj -c Release -r "$rid" --self-contained true -p:Version="$version" -p:DebugType=None -o "$bin"
 test -f "$bin/libstudio-mac.dylib"
 cp "$work/tools/"* "$bin/"
@@ -73,7 +77,10 @@ done
 codesign --force --sign - "$app"
 codesign --verify "$app"
 cmp "$work/tools/sops" "$bin/sops"
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+for binary in "$bin/Skopka.Studio" "$bin/"*.dylib "$bin/sops" "$bin/age" "$bin/age-keygen" "$bin/age-plugin-batchpass"; do
+  lipo -verify_arch "$target" "$binary"
+done
+if [[ "$target" == "$host" && "${GITHUB_ACTIONS:-}" == true ]]; then
   # The hosted runner has an empty profile. Check native loading and app startup.
   "$bin/Skopka.Studio" &
   studio_pid=$!

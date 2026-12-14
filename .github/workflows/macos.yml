@@ -11,6 +11,7 @@ on:
           - macos-15
           - macos-15-intel
           - macos-26
+          - arm64-on-intel
 permissions:
   contents: read
 jobs:
@@ -19,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON(inputs.runner == 'both' && '["macos-15","macos-15-intel"]' || format('["{0}"]', inputs.runner)) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'arm64-on-intel' && 'macos-15-intel' || matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +30,8 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: bash scripts/macos.sh
+        env:
+          TARGET_ARCH: ${{ matrix.runner == 'arm64-on-intel' && 'arm64' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: Skopka-Studio-${{ matrix.runner }}
