@@ -78,7 +78,7 @@ codesign --force --sign - "$app"
 codesign --verify "$app"
 cmp "$work/tools/sops" "$bin/sops"
 for binary in "$bin/Skopka.Studio" "$bin/"*.dylib "$bin/sops" "$bin/age" "$bin/age-keygen" "$bin/age-plugin-batchpass"; do
-  lipo -verify_arch "$target" "$binary"
+  lipo "$binary" -verify_arch "$target"
 done
 if [[ "$target" == "$host" && "${GITHUB_ACTIONS:-}" == true ]]; then
   # The hosted runner has an empty profile. Check native loading and app startup.
