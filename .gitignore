@@ -1,0 +1,12 @@
+bin/
+obj/
+.tools/
+.vs/
+*.user
+.tmp/
+*.pfx
+*.p12
+*.key
+
+# Local site planning notes
+/docs/site-prompt.md

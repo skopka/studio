@@ -1,0 +1,229 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Kp = KeePassXC.Kdbx;
+using Row = System.Collections.Generic.Dictionary<string, string>;
+
+namespace Skopka.Studio;
+
+internal static partial class TransferFormats
+{
+    internal static void WriteKeePass(string path, ProjectSecret[] entries, string? password)
+    {
+        if (entries.Length == 0 || string.IsNullOrEmpty(password)) throw VaultArchive.Invalid();
+        if (File.Exists(path)) throw new IOException(Ui.Text("Файл уже существует. Выберите новое имя."));
+        using var db = Kp.KdbxDatabase.Create(password);
+        db.RootGroup.Name = "Skopka Studio";
+        var groups = new Dictionary<string, Kp.Group> { [""] = db.RootGroup };
+        foreach (var secret in entries)
+        {
+            var r = ToRow(secret);
+            if (!groups.TryGetValue(r["project"], out var group))
+            {
+                group = new Kp.Group { Name = r["project"] };
+                groups.Add(group.Name, group);
+                db.RootGroup.AddGroup(group);
+            }
+            var e = new Kp.Entry
+            {
+                Uuid = secret.Title.Id, Title = r["name"], UserName = r["login"], Password = r["value"],
+                Url = r["url"], Notes = r["note"], Tags = r["tags"]
+            };
+            foreach (var key in new[] { "kind", "purpose", "scopes", "algorithm", "publicKey", "passphrase", "favorite", "expires", "privateNote" })
+                if (r[key].Length != 0)
+                    e.Strings["Studio." + key] = new Kp.EntryString { Value = r[key], Protected = true };
+            group.AddEntry(e);
+        }
+        db.SaveAs(path);
+    }
+
+    internal static ProjectSecret[] ReadKeePass(string path, string? password)
+    {
+        try
+        {
+            if (password == null) throw VaultArchive.Invalid();
+            using var db = Kp.KdbxDatabase.Open(path, password, null);
+            var results = new List<ProjectSecret>();
+            void ReadGroup(Kp.Group group, string project, int depth)
+            {
+                if (depth > 64) throw VaultArchive.Invalid();
+                if (group.Uuid == db.Metadata.RecycleBinUuid) return;
+                foreach (var e in group.Entries)
+                {
+                    bool note = e.Password.Length == 0;
+                    var row = new Row {
+                        ["id"] = e.Uuid.ToString(), ["name"] = e.Title, ["project"] = project,
+                        ["login"] = e.UserName, ["value"] = note ? e.Notes : e.Password,
+                        ["url"] = e.Url, ["note"] = note ? "" : e.Notes, ["tags"] = e.Tags
+                    };
+                    foreach (var (key, field) in e.Strings)
+                        if (key.StartsWith("Studio.", StringComparison.Ordinal) && Columns.Contains(key[7..]))
+                            row.TryAdd(key[7..], field.Value);
+                    row.TryAdd("kind", note ? "Note" : "Login");
+                    results.Add(FromRow(row));
+                    if (results.Count > 50000) throw VaultArchive.Invalid();
+                }
+                foreach (var child in group.Groups)
+                    ReadGroup(child, project.Length == 0 ? child.Name : project + " / " + child.Name, depth + 1);
+            }
+            ReadGroup(db.RootGroup, "", 0);
+            if (results.Count == 0) throw VaultArchive.Invalid();
+            return results.ToArray();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new InvalidDataException(Ui.Text("Проверьте пароль и файл KDBX. Нужны записи с названием и паролем или заметкой."));
+        }
+    }
+
+    private static bool IsEnv(string text) => text.StartsWith('#') ||
+        Regex.IsMatch(text, @"^(?:export[ \t]+)?[a-zA-Z_][a-zA-Z_0-9]*[ \t]*=");
+
+    private static byte[] EncodeEnv(ProjectSecret[] entries)
+    {
+        var result = new StringBuilder();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            var name = Regex.Replace(e.Title.Name, "[^A-Za-z0-9_]+", "_");
+            if (char.IsAsciiDigit(name[0])) name = "_" + name;
+            if (name.All(c => c == '_')) name = "SECRET_" + e.Title.Id.ToString("N");
+            if (!names.Add(name)) throw new InvalidOperationException(Ui.Text("Имена переменных .env совпадают. Переименуйте записи или выберите один проект."));
+            var value = e.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("$", "\\$").Replace("`", "\\`")
+                .Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t");
+            result.Append(name).Append("=\"").Append(value).Append("\"\n");
+        }
+        return Utf8.GetBytes(result.ToString());
+    }
+
+    private static IEnumerable<Row> ReadEnv(string text)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is string line)
+        {
+            line = line.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            if (line.StartsWith("export ") || line.StartsWith("export\t")) line = line[7..].TrimStart();
+            int eq = line.IndexOf('=');
+            if (eq < 1) throw VaultArchive.Invalid();
+            var name = line[..eq].TrimEnd();
+            if (!Regex.IsMatch(name, @"^[A-Za-z_][A-Za-z0-9_]*$") || !names.Add(name)) throw VaultArchive.Invalid();
+            var raw = line[(eq + 1)..].TrimStart();
+            string value;
+            if (raw.Length > 0 && raw[0] is '"' or '\'')
+            {
+                char quote = raw[0];
+                var b = new StringBuilder();
+                int i = 1;
+                while (true)
+                {
+                    if (i == raw.Length)
+                    {
+                        raw = reader.ReadLine() ?? throw VaultArchive.Invalid();
+                        i = 0;
+                        b.Append('\n');
+                        continue;
+                    }
+                    char c = raw[i++];
+                    if (c == quote) break;
+                    if (quote == '"' && c == '\\' && i < raw.Length)
+                    {
+                        char next = raw[i++];
+                        b.Append(next switch { 'n' => "\n", 'r' => "\r", 't' => "\t", '\\' or '"' or '$' or '`' => next.ToString(), _ => "\\" + next });
+                    }
+                    else b.Append(c);
+                }
+                var tail = raw[i..].TrimStart();
+                if (tail.Length > 0 && !tail.StartsWith('#')) throw VaultArchive.Invalid();
+                value = b.ToString();
+            }
+            else value = raw.Split('#', 2)[0].TrimEnd();
+            yield return new Row { ["kind"] = "Token", ["name"] = name, ["value"] = value };
+        }
+    }
+}
+
+internal static partial class TransferFormats
+{
+    internal static ProjectSecret[] ReadSops(string json)
+    {
+        var root = JsonNode.Parse(json)!.AsObject();
+        if (root.Count == 1 && root["skopkaStudioV1"] is JsonArray array)
+            return array.Deserialize<Row[]>()!.Select(FromRow).ToArray();
+        var rows = new List<ProjectSecret>();
+        var paths = new HashSet<string>();
+        void Visit(JsonNode? node, string path)
+        {
+            if (node is JsonObject map)
+                foreach (var (name, child) in map) Visit(child, path == "" ? name : path + "." + name);
+            else if (node is JsonArray list)
+                for (int i = 0; i < list.Count; i++) Visit(list[i], path + "." + i);
+            else
+            {
+                if (!paths.Add(path) || rows.Count >= 50000) throw VaultArchive.Invalid();
+                rows.Add(FromRow(new Row { ["kind"] = "Token", ["name"] = path,
+                    ["value"] = node is JsonValue v && v.TryGetValue<string>(out var s) ? s : node?.ToJsonString() ?? "null" }));
+            }
+        }
+        Visit(root, "");
+        if (rows.Count == 0) throw VaultArchive.Invalid();
+        return rows.ToArray();
+    }
+}
+
+internal sealed partial class SecretManager
+{
+    private async Task<string> Recipient(Guid key)
+    {
+        var bytes = Encoding.UTF8.GetBytes(SelectedKeys(key).Identities.Single());
+        try { return (await SecretGenerator.Import(bytes, SecretKind.Age))!.Pair.Public; }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal async Task WriteSopsTransfer(string path, Guid key, Guid[]? projects, bool related, Guid? only)
+    {
+        var recipient = await Recipient(key);
+        var selected = VaultArchive.Select(Session.Library, projects, related, false, only);
+        var data = TransferFormats.Encode(TransferFormat.Json, selected.Secrets);
+        try
+        {
+            string json = "{\"skopkaStudioV1\":" + Encoding.UTF8.GetString(data) + "}";
+            var result = await SecretDocument.Run(["encrypt", "--age", recipient, "--input-type", "json",
+                "--output-type", "json", "--filename-override", "studio.json"], new Library([], []), json);
+            if (!IsOpen || Encoding.UTF8.GetByteCount(result) > TransferZip.Limit) throw VaultArchive.Invalid();
+            AtomicFile.Write(path, Encoding.UTF8.GetBytes(result), false);
+        }
+        finally { CryptographicOperations.ZeroMemory(data); }
+    }
+
+    internal async Task<VaultArchive> ReadSopsTransfer(string path)
+    {
+        using var stream = File.OpenRead(path);
+        if (stream.Length > TransferZip.Limit) throw VaultArchive.Invalid();
+        using var reader = new StreamReader(stream);
+        var text = reader.ReadToEnd();
+        var yaml = new YamlDotNet.RepresentationModel.YamlStream();
+        yaml.Load(new StringReader(text));
+        if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode["sops"] is not YamlDotNet.RepresentationModel.YamlMappingNode meta ||
+            meta.Children.Any(kv => kv.Key.ToString() is ("kms" or "gcp_kms" or "azure_kv" or "hc_vault" or "pgp" or "key_groups")
+                && kv.Value is not YamlDotNet.RepresentationModel.YamlSequenceNode { Children.Count: 0 }) ||
+            meta["age"] is not YamlDotNet.RepresentationModel.YamlSequenceNode list) throw VaultArchive.Invalid();
+        var recipients = list.Children.Select(n => n["recipient"].ToString()).ToHashSet();
+        foreach (var key in AgeKeys)
+        {
+            var known = Details(key.Id).PublicKey;
+            if (known.Length > 0 && !recipients.Contains(known)) continue;
+            if (!recipients.Contains(await Recipient(key.Id))) continue;
+            var json = await SecretDocument.Run(["decrypt", "--input-type", text.TrimStart().StartsWith('{') ? "json" : "yaml",
+                "--output-type", "json"], SelectedKeys(key.Id), text);
+            if (!IsOpen) throw VaultArchive.Invalid();
+            var entries = TransferFormats.ReadSops(json);
+            if (entries.Length is 0 or > 50000) throw VaultArchive.Invalid();
+            return PortableArchive(entries);
+        }
+        throw new InvalidDataException(Ui.Text("В выбранном проекте нет подходящего ключа age для этого файла."));
+    }
+}

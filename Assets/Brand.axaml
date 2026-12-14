@@ -1,0 +1,145 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <ResourceDictionary>
+      <StreamGeometry x:Key="StudioMark">M22,9 H80 Q84,9 84,13 V25 Q84,29 80,29 H25 V59 L6,47 Q3,45 3,41 V28 Q3,17 11,12 Q16,9 22,9 Z M39,42 H65 Q88,42 88,65 V69 L65,92 H0 L16,76 H58 L69,65 V62 Z M90,5 Q93,0 99,0 Q106,0 106,6 Q106,10 101,14 L96,18 H106 V23 H88 V19 L97,11 Q100,8 100,6 Q100,4 98,4 Q96,4 94,8 Z</StreamGeometry>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Canvas">#141A20</SolidColorBrush>
+          <SolidColorBrush x:Key="Surface">#1C242C</SolidColorBrush>
+          <SolidColorBrush x:Key="Line">#34414A</SolidColorBrush>
+          <SolidColorBrush x:Key="AccentInk">#80DFBF</SolidColorBrush>
+          <SolidColorBrush x:Key="Tint">#243D38</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordFill">#202F33</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordHover">#293F41</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordSelected">#30574F</SolidColorBrush>
+          <SolidColorBrush x:Key="StudioText">#EEF4F2</SolidColorBrush>
+          <SolidColorBrush x:Key="StudioMuted">#AEBEB9</SolidColorBrush>
+          <SolidColorBrush x:Key="OnAccent">#10261F</SolidColorBrush>
+          <SolidColorBrush x:Key="DangerInk">#FFB4AE</SolidColorBrush>
+          <SolidColorBrush x:Key="DangerTint">#472A2B</SolidColorBrush>
+          <SolidColorBrush x:Key="HoverAccent">#9BEACF</SolidColorBrush>
+          <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentInk" />
+          <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
+          <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="HoverAccent" />
+          <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentInk" />
+          <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnAccent" />
+          <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnAccent" />
+          <StaticResource x:Key="SystemControlHighlightListAccentLowBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightListAccentMediumBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightListAccentHighBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightAltBaseHighBrush" ResourceKey="StudioText" />
+          <StaticResource x:Key="TextControlForeground" ResourceKey="StudioText" />
+          <StaticResource x:Key="ListBoxBackground" ResourceKey="Surface" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Canvas">#F4F6F5</SolidColorBrush>
+          <SolidColorBrush x:Key="Surface">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="Line">#CFDAD5</SolidColorBrush>
+          <SolidColorBrush x:Key="AccentInk">#11654E</SolidColorBrush>
+          <SolidColorBrush x:Key="Tint">#DDF2E9</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordFill">#F4F9F7</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordHover">#E5F3ED</SolidColorBrush>
+          <SolidColorBrush x:Key="RecordSelected">#C9EDDF</SolidColorBrush>
+          <SolidColorBrush x:Key="StudioText">#16251F</SolidColorBrush>
+          <SolidColorBrush x:Key="StudioMuted">#52665D</SolidColorBrush>
+          <SolidColorBrush x:Key="OnAccent">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="DangerInk">#9B292B</SolidColorBrush>
+          <SolidColorBrush x:Key="DangerTint">#FBE9E7</SolidColorBrush>
+          <SolidColorBrush x:Key="HoverAccent">#0B5641</SolidColorBrush>
+          <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentInk" />
+          <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
+          <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="HoverAccent" />
+          <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentInk" />
+          <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnAccent" />
+          <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnAccent" />
+          <StaticResource x:Key="SystemControlHighlightListAccentLowBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightListAccentMediumBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightListAccentHighBrush" ResourceKey="Tint" />
+          <StaticResource x:Key="SystemControlHighlightAltBaseHighBrush" ResourceKey="StudioText" />
+          <StaticResource x:Key="TextControlForeground" ResourceKey="StudioText" />
+          <StaticResource x:Key="ListBoxBackground" ResourceKey="Surface" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Styles.Resources>
+  <Style Selector="Window">
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+    <Setter Property="Background" Value="{DynamicResource Canvas}" />
+  </Style>
+  <Style Selector="Border.editorDivider">
+    <Setter Property="IsVisible" Value="False" />
+    <Setter Property="Background" Value="{DynamicResource Line}" />
+  </Style>
+  <Style Selector="StackPanel.inlineEditor Border.editorDivider">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="TextBox.configurationSource">
+    <Setter Property="Background" Value="{DynamicResource Canvas}" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="0" />
+  </Style>
+  <Style Selector="TextBox.configurationSource /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource Canvas}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.footerTool">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.footerTool.activeGroup">
+    <Setter Property="Background" Value="{DynamicResource Tint}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentInk}" />
+  </Style>
+  <Style Selector="Button.footerTool:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Tint}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentInk}" />
+  </Style>
+  <Style Selector="Button.footerTool:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBlock.secondary">
+    <Setter Property="Foreground" Value="{DynamicResource StudioMuted}" />
+  </Style>
+  <Style Selector="TreeView.configuration TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource Tint}" />
+  </Style>
+  <Style Selector="ListBox.records">
+    <Setter Property="Background" Value="{DynamicResource Line}" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+  <Style Selector="ListBox.records ListBoxItem">
+    <Setter Property="Margin" Value="0,0,0,1" />
+    <Setter Property="MinHeight" Value="42" />
+  </Style>
+  <Style Selector="ListBox.records ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RecordFill}" />
+  </Style>
+  <Style Selector="ListBox.records ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RecordHover}" />
+  </Style>
+  <Style Selector="ListBox.records ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RecordSelected}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected">
+    <Setter Property="BorderThickness" Value="3,0,0,0" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource AccentInk}" />
+  </Style>
+  <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource DangerInk}" />
+    <Setter Property="Background" Value="{DynamicResource DangerTint}" />
+  </Style>
+  <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource DangerInk}" />
+  </Style>
+  <Style Selector="Button.danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Opacity" Value="0.5" />
+  </Style>
+</Styles>

@@ -1,0 +1,35 @@
+[Setup]
+AppId=ru.skopka.studio
+AppName=Skopka Studio
+AppVersion={#ProductVersion}
+AppPublisher=Skopka
+AppPublisherURL=https://skopka.ru
+AppUpdatesURL=https://github.com/skopka/studio/releases
+DefaultDirName={localappdata}\Programs\Skopka Studio
+PrivilegesRequired=lowest
+ArchitecturesAllowed={#Architecture}
+ArchitecturesInstallIn64BitMode={#Architecture}
+WizardStyle=modern dynamic
+SetupIconFile=..\Assets\studio.ico
+WizardSmallImageFile=..\Assets\studio.png
+UninstallDisplayIcon={app}\Skopka.Studio.exe
+DisableProgramGroupPage=yes
+CloseApplications=yes
+RestartApplications=no
+OutputDir={#Dist}
+OutputBaseFilename=Skopka-Studio-win-{#Architecture}-Setup
+Compression=lzma2/fast
+SolidCompression=yes
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+[Tasks]
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+[Files]
+Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "package-version.txt"; DestDir: "{app}"; DestName: "studio.install"; Flags: ignoreversion
+[Icons]
+Name: "{autoprograms}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"
+Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks: desktopicon
+[Run]
+Filename: "{app}\Skopka.Studio.exe"; Description: "{cm:LaunchProgram,Skopka Studio}"; Flags: nowait postinstall skipifsilent

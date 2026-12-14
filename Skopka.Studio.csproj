@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="('$(OS)' == 'Windows_NT' and '$(RuntimeIdentifier)' == '') or $(RuntimeIdentifier.StartsWith('win-'))">net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>Assets/studio.ico</ApplicationIcon>
+    <DefaultItemExcludes>$(DefaultItemExcludes);.tools/**;tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/studio.png" />
+    <InternalsVisibleTo Include="Skopka.Smoke" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.12" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.12" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageReference Include="Microsoft.DevTunnels.Ssh.Keys" Version="3.12.42" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" Condition="$(TargetFramework.Contains('-windows'))" />
+    <PackageReference Include="SSH.NET" Version="2026.0.0" />
+    <PackageReference Include="KeePassXC.Kdbx" Version="0.4.5" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux-')))">
+    <BuildLinuxTpm Condition="'$(BuildLinuxTpm)' == ''">true</BuildLinuxTpm>
+    <TpmCompiler Condition="'$(TpmCompiler)' == '' and '$(RuntimeIdentifier)' == 'linux-arm64'">aarch64-linux-gnu-gcc</TpmCompiler>
+    <TpmCompiler Condition="'$(TpmCompiler)' == '' and '$(RuntimeIdentifier)' == 'linux-x64'">x86_64-linux-gnu-gcc</TpmCompiler>
+    <TpmCompiler Condition="'$(TpmCompiler)' == ''">cc</TpmCompiler>
+    <TpmOutput>$(BaseIntermediateOutputPath)native/$(Configuration)/$(RuntimeIdentifier)/libskopka-tpm2.so</TpmOutput>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BuildLinuxTpm)' == 'true'">
+    <None Include="$(TpmOutput)" Link="libskopka-tpm2.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CompileLinuxTpm" BeforeTargets="PrepareForBuild" Condition="'$(BuildLinuxTpm)' == 'true'"
+          Inputs="$(MSBuildProjectDirectory)/native/skopka-tpm2.c" Outputs="$(TpmOutput)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(TpmOutput)'))" />
+    <Exec Command="&quot;$(TpmCompiler)&quot; -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now &quot;$(MSBuildProjectDirectory)/native/skopka-tpm2.c&quot; -o &quot;$(TpmOutput)&quot; -ltss2-esys -ltss2-tctildr" />
+  </Target>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx-')))">
+    <MacLibrary>$(BaseIntermediateOutputPath)native/$(Configuration)/$(RuntimeIdentifier)/libstudio-mac.dylib</MacLibrary>
+    <MacArch Condition="'$(RuntimeIdentifier)' == 'osx-x64'">-arch x86_64</MacArch>
+    <MacArch Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">-arch arm64</MacArch>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MacLibrary)' != ''">
+    <None Include="$(MacLibrary)" Link="libstudio-mac.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CompileMacSecurity" BeforeTargets="PrepareForBuild" Condition="'$(MacLibrary)' != ''"
+          Inputs="$(MSBuildProjectDirectory)/native/studio-mac.m" Outputs="$(MacLibrary)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(MacLibrary)'))" />
+    <Exec Command="xcrun clang -dynamiclib -fobjc-arc -fblocks -Wall -mmacosx-version-min=14.0 $(MacArch) -framework AppKit -framework Security -framework LocalAuthentication -install_name @rpath/libstudio-mac.dylib &quot;$(MSBuildProjectDirectory)/native/studio-mac.m&quot; -o &quot;$(MacLibrary)&quot;" />
+  </Target>
+</Project>

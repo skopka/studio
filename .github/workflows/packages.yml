@@ -1,0 +1,43 @@
+name: Windows and Linux packages
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, rid: win-x64, arch: x64}
+          - {runner: windows-2025, rid: win-arm64, arch: arm64}
+          - {runner: ubuntu-24.04, rid: linux-x64}
+          - {runner: ubuntu-24.04-arm, rid: linux-arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $path = "$env:RUNNER_TEMP\inno.exe"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $path
+          if ((Get-FileHash $path).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') {throw 'Inno hash'}
+          $proc = Start-Process -FilePath $path -WindowStyle Hidden -Wait -PassThru -ArgumentList "/CURRENTUSER /PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=$env:RUNNER_TEMP\inno"
+          if ($proc.ExitCode) {throw 'Inno Setup unavailable'}
+          ./scripts/windows.ps1 -Unsigned -Arch ${{ matrix.arch }} -Compiler "$env:RUNNER_TEMP\inno\ISCC.exe"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libtss2-dev
+          bash scripts/linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-Skopka-Studio-${{ matrix.rid }}
+          path: bin/dist/*/**/Skopka-Studio-${{ matrix.rid }}*
+          if-no-files-found: error

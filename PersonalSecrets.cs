@@ -1,0 +1,833 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace Skopka.Studio;
+
+internal sealed partial class StudioWindow
+{
+    private static string KindName(SecretKind kind) => kind switch
+    {
+        SecretKind.Login => Ui.Text("Логин и пароль"),
+        SecretKind.Token => Ui.Text("Токен / API-ключ"),
+        SecretKind.Ssh => Ui.Text("SSH-ключ"),
+        SecretKind.Age => "age (SOPS)",
+        SecretKind.Note => Ui.Text("Защищённая заметка"),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    private static string ValueName(SecretKind kind) => kind switch
+    {
+        SecretKind.Login => Ui.Text("Пароль"),
+        SecretKind.Ssh or SecretKind.Age => Ui.Text("Приватный ключ"),
+        SecretKind.Note => Ui.Text("Текст заметки"),
+        _ => Ui.Text("Токен / API-ключ")
+    };
+
+    private MenuFlyout NewSecretMenu(Action<SecretKind, KeyDraft?> open, Action<Func<Task>>? defer = null)
+    {
+        var menu = new MenuFlyout();
+        foreach (var kind in new[] { SecretKind.Login, SecretKind.Token, SecretKind.Ssh, SecretKind.Age, SecretKind.Note })
+        {
+            var item = new MenuItem { Header = KindName(kind) };
+            menu.Items.Add(item);
+            void Bind(MenuItem choice, string? algorithm = null, bool import = false)
+            {
+                choice.Click += async (_, e) =>
+                {
+                    e.Handled = true;
+                    menu.Hide();
+                    async Task Start()
+                    {
+                        KeyDraft? draft = null;
+                        if (kind is SecretKind.Ssh or SecretKind.Age)
+                        {
+                            if (import) draft = await ImportPrivateKey(kind);
+                            else if (kind == SecretKind.Ssh)
+                                draft = await Task.Run(() => new KeyDraft(SecretGenerator.Ssh(algorithm!), algorithm!));
+                            else draft = new KeyDraft(await SecretGenerator.Age(), "X25519");
+                            if (draft == null) { status.Text = ""; return; }
+                        }
+                        if (manager.IsOpen && !pendingSystemLock) open(kind, draft);
+                    }
+                    if (defer == null) await RunNavigation(Start);
+                    else defer(Start);
+                };
+            }
+            if (kind is not (SecretKind.Ssh or SecretKind.Age)) { Bind(item); continue; }
+            foreach (var algorithm in kind == SecretKind.Ssh ? SecretGenerator.Algorithms : new[] { "X25519" })
+            {
+                var generate = new MenuItem { Header = Ui.Text("Сгенерировать") + " · " + algorithm };
+                item.Items.Add(generate);
+                Bind(generate, algorithm);
+            }
+            item.Items.Add(new Separator());
+            var file = new MenuItem { Header = Ui.Text("Импорт из файла…") };
+            item.Items.Add(file);
+            Bind(file, import: true);
+        }
+        return menu;
+    }
+
+    private async Task<KeyDraft?> ImportPrivateKey(SecretKind kind)
+    {
+        var title = Ui.Text(kind == SecretKind.Ssh ? "Приватный ключ SSH" : "Файл с приватными ключами age");
+        var path = await PickKeyFile(title);
+        if (path == null || pendingSystemLock) return null;
+        var draft = await ReadPrivateKey(kind, title, path);
+        if (draft == null) return null;
+        if (pendingSystemLock || !manager.IsOpen) return null;
+        var existing = await manager.ExistingKey(kind, draft);
+        if (pendingSystemLock || !manager.IsOpen) return null;
+        if (existing != null)
+        {
+            await OpenExistingKeys([existing]);
+            return null;
+        }
+        var names = manager.AllTitles.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var fileName = Path.GetFileName(path);
+        var name = fileName;
+        for (int n = 2; names.Contains(name); n++) name = $"{fileName} ({n})";
+        return draft with { FileName = name };
+    }
+
+    private async Task OpenExistingKeys(SecretTitle[] entries)
+    {
+        if (!manager.IsOpen || pendingSystemLock || entries.Length == 0) return;
+        var dialog = PinWindow(Ui.Text("Ключ уже в контейнере"));
+        var content = new StackPanel { Margin = new Thickness(24), Spacing = 16 };
+        bool inSops = section == sopsNav;
+        bool switchProject = inSops && !manager.AgeKeys.Any(t => t.Id == entries[0].Id);
+        content.Children.Add(Label(Ui.Text(inSops ? (switchProject
+            ? "Ключ уже сохранён в другом проекте. Перейти к этому проекту и выбрать ключ?"
+            : "Ключ уже сохранён. Выбрать его для SOPS?") : entries.Length == 1
+            ? "Такой ключ уже есть в «Моих секретах». Откроется существующая запись."
+            : "Эти ключи уже есть в «Моих секретах». Выберите запись для открытия.")));
+        var choices = new ComboBox { ItemsSource = entries, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (entries.Length == 1) content.Children.Add(Label(entries[0].ToString(), 17));
+        else content.Children.Add(choices);
+        var ok = new Button { Content = Ui.Text(inSops ? "Выбрать ключ" : "Открыть запись"), IsDefault = true };
+        ok.Classes.Add("accent");
+        ok.Click += (_, _) => dialog.Close(true);
+        content.Children.Add(inSops ? Row(ok, new Button { Content = Ui.Text("Отмена"), IsCancel = true }) : ok);
+        dialog.Content = content;
+        pinDialog = dialog;
+        try
+        {
+            if (!await dialog.ShowDialog<bool>(this) || pendingSystemLock || !manager.IsOpen) return;
+        }
+        finally { pinDialog = null; }
+        if (pendingSystemLock || !manager.IsOpen) return;
+        var selected = choices.SelectedItem as SecretTitle ?? entries[0];
+        if (inSops)
+        {
+            if (switchProject)
+            {
+                manager.SelectProject(selected.Project.Length == 0 ? Guid.Empty :
+                    manager.Projects.Single(p => p.Named(selected.Project)).Id);
+                ResetNavigation();
+                await ConfigurationTool();
+            }
+            RefreshProjects();
+            refreshConfiguration?.Invoke(selected.Id);
+        }
+        else OpenSecretCard(selected);
+    }
+
+    private void OpenSecretCard(SecretTitle title)
+    {
+        ClearDocument();
+        SelectSection(secretsNav);
+        PersonalSecrets(title);
+    }
+
+    private async Task<KeyDraft?> ReadPrivateKey(SecretKind kind, string title, string path)
+    {
+        var data = await SecretGenerator.ReadKeyFile(path);
+        try
+        {
+            if (pendingSystemLock) return null;
+            var draft = await SecretGenerator.Import(data, kind);
+            if (draft != null || pendingSystemLock) return draft;
+            var password = MasterInput();
+            InputTools(password, RevealButton(password));
+            var ok = await ConfirmCredentialAsync(title, Ui.Text("Пароль файла ключа"), Ui.Text("Импортировать"),
+                password, async value =>
+                {
+                    draft = await SecretGenerator.Import(data, kind, value);
+                    if (draft == null) throw new InvalidDataException(Ui.Text("Неверный пароль или повреждённый ключ."));
+                }, Ui.Text("Ключ будет расшифрован и сохранён в контейнере без пароля файла."));
+            return ok ? draft : null;
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(data); }
+    }
+
+    private Button LocalAction(string label, System.Action action, string? role = null) =>
+        Action(label, () => { action(); return Task.CompletedTask; }, role);
+
+    private static Grid Pair(Control left, Control right, string widths = "*,*")
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(widths), ColumnSpacing = 12 };
+        grid.Children.Add(left);
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(right);
+        return grid;
+    }
+
+    private int secretPageSize = 20;
+    private int secretSortColumn;
+    private bool secretDescending;
+
+    private void PersonalSecrets(SecretTitle? selected = null)
+    {
+        Page(Ui.Text("Мои секреты"), selected?.Id);
+        LimitPageWidth(1820);
+        var catalog = manager.AllTitles;
+        var projects = manager.Projects;
+        var links = manager.EntryLinks;
+        var memberships = Library.ByEntry(projects);
+        var favorites = manager.Favorites.ToHashSet();
+        var kinds = new HashSet<SecretKind>();
+        var chosenProjects = new HashSet<Guid>();
+        var related = new CheckBox { Content = Ui.Text("Включая связанные"), VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(related, Ui.Text("Включая связанные"));
+        ToolTip.SetTip(related, Ui.Text("Добавить связанные записи из других проектов (один уровень)"));
+        var starred = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Center };
+        var search = new TextBox { Watermark = Ui.Text("Поиск по названию, проекту или тегу") };
+        AutomationProperties.SetName(search, Ui.Text("Поиск записей"));
+        var list = new ListBox { MaxHeight = 210 };
+        list.Classes.Add("records");
+        AutomationProperties.SetName(list, Ui.Text("Записи"));
+        var empty = Label("");
+        var details = new StackPanel { Spacing = 12 };
+        var right = new ScrollViewer { Content = CardContent(details), VerticalAlignment = VerticalAlignment.Top };
+        var panes = new Grid { ColumnDefinitions = new ColumnDefinitions("*,0") };
+        SecretTitle? opened = null;
+        bool editing = false, syncing = false;
+        var left = new StackPanel { Spacing = 12 };
+        var import = SecretIcon("M11 2H13V12L17 8L18.5 9.5L12 16L5.5 9.5L7 8L11 12Z M3 14H5V20H19V14H21V22H3Z", Ui.Text("Импорт"));
+        var export = SecretIcon(ExportIcon, Ui.Text("Экспорт"));
+        var password = SecretIcon(GeneratePath, Ui.Text("Генератор паролей"));
+        var add = SecretIcon("M10.5 2H13.5V10.5H22V13.5H13.5V22H10.5V13.5H2V10.5H10.5Z", Ui.Text("Добавить запись"));
+        var toolbar = Row(import, export, password, add);
+        toolbar.VerticalAlignment = VerticalAlignment.Center;
+        var title = body.Children[0];
+        body.Children.RemoveAt(0);
+        var heading = Pair(title, toolbar, "*,Auto");
+        heading.HorizontalAlignment = HorizontalAlignment.Left;
+        body.Children.Add(heading);
+        AutomationProperties.SetName(starred, Ui.Text("Избранное"));
+        left.Children.Add(Pair(search, starred, "*,Auto"));
+        var tagIndex = manager.TagIndex;
+        var chosenTags = new HashSet<string>(SecretTags.Comparer);
+        var activeTags = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var active = manager.CurrentProject;
+        var unassigned = StudioProject.Unassigned(catalog.Select(t => t.Id), [], projects);
+        var projectOptions = projects.Prepend(unassigned).ToDictionary(p => p.Id);
+        if (active != null) chosenProjects.Add(active.Id);
+        string ProjectName(SecretTitle item) => memberships[item.Id].FirstOrDefault(p => chosenProjects.Contains(p.Id))?.Name
+            ?? (item.Project.Length == 0 ? unassigned.Name : item.Project);
+        var colors = projects.ToDictionary(p => p.Name, p => p.Color, StringComparer.OrdinalIgnoreCase);
+        int page = 0;
+        var size = new ComboBox { ItemsSource = new[] { 20, 50, 100 }, SelectedItem = secretPageSize, MinWidth = 78 };
+        AutomationProperties.SetName(size, Ui.Text("Записей на странице"));
+        var summary = Label("", 13);
+        summary.VerticalAlignment = VerticalAlignment.Center;
+        summary.TextAlignment = TextAlignment.Center;
+        summary.MinWidth = 22;
+        AutomationProperties.SetName(summary, Ui.Text("Номер страницы"));
+        var back = SecretIcon("M14 3L5 12L14 21L16 19L9 12L16 5Z", Ui.Text("Предыдущая страница"));
+        var forward = SecretIcon("M8 3L17 12L8 21L6 19L13 12L6 5Z", Ui.Text("Следующая страница"));
+        var caption = Label(Ui.Text("На странице"), 13);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        var pager = Pair(Row(caption, size), Row(back, summary, forward), "*,Auto");
+        pager.Margin = new Thickness(12, 0, 4, 0);
+        var headers = new[] { Ui.Text("Название"), Ui.Text("Проект"), Ui.Text("Тип"), Ui.Text("Теги") };
+        var header = ColumnGrid();
+        header.Margin = new Thickness(14, 0, 8, 0);
+        for (int i = 0; i < headers.Length; i++)
+        {
+            int index = i;
+            var button = new Button { Padding = new Thickness(0, 3), HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left, FontSize = 13, FontWeight = FontWeight.SemiBold };
+            button.Classes.Add("footerTool");
+            AutomationProperties.SetName(button, headers[i]);
+            button.Click += (_, _) =>
+            {
+                secretDescending = secretSortColumn == index && !secretDescending;
+                secretSortColumn = index;
+                Filter();
+            };
+            Grid.SetColumn(button, index);
+            header.Children.Add(button);
+        }
+        var kindFilter = MultiFilter(Ui.Text("Фильтр по типу"), Ui.Text("Все типы"), Ui.Text("Типы"),
+            Enum.GetValues<SecretKind>(), kinds, KindName, k => Label(KindName(k)), () => Filter());
+        var projectFilter = MultiFilter(Ui.Text("Фильтр по проекту"), active?.Name ?? Ui.Text("Все проекты"), Ui.Text("Проекты"),
+            projectOptions.Keys, chosenProjects, id => projectOptions[id].Name,
+            id => Pair(ColorDot(projectOptions[id].Color), Label(projectOptions[id].Name), "Auto,*"),
+            () => Filter(), Ui.Text("Найти проект"));
+        projectFilter.IsEnabled = active == null;
+        if (active != null) ToolTip.SetTip(projectFilter, active.Name);
+        var tagFilter = MultiFilter(Ui.Text("Фильтр по тегам"), Ui.Text("Теги"), Ui.Text("Теги"),
+            SecretTags.All(tagIndex.Values), chosenTags, tag => tag, tag => TagBadge(tag), () => Filter(),
+            Ui.Text("Найти тег"), activeTags);
+        var filters = new Grid { ColumnDefinitions = new ColumnDefinitions("1.1*,1.4*,1*,Auto"), ColumnSpacing = 8 };
+        foreach (var control in new Control[] { kindFilter, projectFilter, tagFilter, related })
+        {
+            Grid.SetColumn(control, filters.Children.Count);
+            filters.Children.Add(control);
+        }
+        left.Children.Add(filters);
+        left.Children.Add(activeTags);
+        var table = CardContent(header, list, empty, pager);
+        table.Padding = new Thickness(8, 10);
+        left.Children.Add(table);
+        panes.Children.Add(left);
+        panes.Children.Add(right);
+        body.Children.Add(panes);
+        import.Click += async (_, _) => await RunNavigation(() => StartTransfer(ImportDialog));
+        export.Click += async (_, _) => await RunAction(() => StartTransfer(ExportDialog));
+        add.Flyout = NewSecretMenu((kind, key) => Edit(null, null, kind, key));
+        password.Click += async (_, _) => await RunAction(async () =>
+        {
+            var generated = await GeneratePassword(standalone: true);
+            status.Text = "";
+            if (generated == null || !manager.IsOpen || pendingSystemLock) return;
+            if (hasChanges?.Invoke() == true && !await ConfirmDiscard()) return;
+            Edit(null, null, SecretKind.Login, null, generated);
+        });
+        void Layout()
+        {
+            double width = panes.Bounds.Width;
+            bool wide = width >= 1060;
+            bool showing = editing || opened != null;
+            left.IsVisible = wide || !showing;
+            right.IsVisible = showing;
+            double cardWidth = Math.Min(width, 560);
+            double listWidth = wide && showing ? width - cardWidth - 20 : Math.Min(width, 1240);
+            double firstWidth = !wide && showing ? cardWidth : listWidth;
+            heading.Width = firstWidth;
+            panes.ColumnDefinitions[0].Width = new GridLength(firstWidth);
+            panes.ColumnDefinitions[1].Width = new GridLength(wide && showing ? cardWidth : 0);
+            panes.ColumnSpacing = wide && showing ? 20 : 0;
+            Grid.SetColumn(right, wide ? 1 : 0);
+            list.MaxHeight = Math.Max(140, work.Bounds.Height - 306);
+            right.MaxHeight = Math.Max(300, work.Bounds.Height - 130);
+        }
+        void Resize(object? sender, SizeChangedEventArgs args) => Layout();
+        panes.SizeChanged += Resize;
+        panes.AttachedToVisualTree += (_, _) => work.SizeChanged += Resize;
+        panes.DetachedFromVisualTree += (_, _) => work.SizeChanged -= Resize;
+        void SyncSelection()
+        {
+            syncing = true;
+            try
+            {
+                list.SelectedItem = opened == null ? null : list.Items.OfType<ListBoxItem>()
+                    .FirstOrDefault(row => row.Tag is SecretTitle item && item.Id == opened.Id);
+            }
+            finally { syncing = false; }
+        }
+        void ResetCard(SecretTitle? item, bool edit)
+        {
+            hasChanges = null;
+            editing = edit;
+            opened = item;
+            SyncSelection();
+            right.Offset = default;
+            details.Children.Clear();
+            work.Offset = default;
+            Layout();
+            status.Text = "";
+        }
+        void Display(SecretTitle? item)
+        {
+            returnToCard = null;
+            RememberPage(item?.Id);
+            ResetCard(item, false);
+            if (item != null && manager.IsOpen)
+                ShowSecret(details, item, Display, current => Edit(current, null, current.Kind, null),
+                    (kind, key, child) => Edit(null, item, kind, key, newAsChild: child), CloseCard);
+        }
+        displayEntry = Display;
+        Task CloseCard() => RunNavigation(() => { Display(null); return Task.CompletedTask; });
+        void Edit(SecretTitle? current, SecretTitle? parent, SecretKind kind, KeyDraft? key, string? generated = null, bool newAsChild = true)
+        {
+            returnToCard = () => Display(current ?? parent);
+            ResetCard(null, true);
+            EditSecret(details, current?.Project ?? manager.NewEntryProject, current, parent,
+                kind, key,
+                () => Display(current ?? parent), generated, CloseCard, newAsChild: newAsChild);
+        }
+        void Filter(int requested = 0)
+        {
+            if (!manager.IsOpen) return;
+            for (int i = 0; i < headers.Length; i++)
+                ((Button)header.Children[i]).Content = headers[i] + (i == secretSortColumn ? (secretDescending ? "  ↓" : "  ↑") : "");
+            string Key(SecretTitle item) => secretSortColumn switch
+            {
+                1 => ProjectName(item),
+                2 => KindName(item.Kind),
+                3 => string.Join(", ", tagIndex[item.Id]),
+                _ => item.Name
+            };
+            var scope = chosenProjects.Count == 0 ? null : chosenProjects.SelectMany(id => projectOptions[id].Entries).ToHashSet();
+            related.IsEnabled = scope != null;
+            if (scope != null && related.IsChecked == true)
+            {
+                // Expand from the original membership only, never from a newly added link.
+                var neighbors = links.Where(link => scope.Contains(link.First) || scope.Contains(link.Second))
+                    .SelectMany(link => new[] { link.First, link.Second }).ToArray();
+                scope.UnionWith(neighbors);
+            }
+            var term = search.Text?.Trim() ?? "";
+            bool Matches(string text) => text.Contains(term, StringComparison.OrdinalIgnoreCase);
+            var filtered = catalog.Where(t => scope == null || scope.Contains(t.Id))
+                .Where(t => kinds.Count == 0 || kinds.Contains(t.Kind))
+                .Where(t => chosenTags.Count == 0 || chosenTags.Overlaps(tagIndex[t.Id]))
+                .Where(t => starred.IsChecked != true || favorites.Contains(t.Id))
+                .Where(t => term.Length == 0 || Matches(t.Name) || tagIndex[t.Id].Any(Matches) ||
+                    memberships[t.Id].Any(p => Matches(p.Name)));
+            var comparer = StringComparer.CurrentCultureIgnoreCase;
+            var sorted = (secretDescending ? filtered.OrderByDescending(Key, comparer) : filtered.OrderBy(Key, comparer))
+                .ThenBy(t => t.Name, comparer).ThenBy(ProjectName, comparer).ThenBy(t => t.Id).ToArray();
+            int last = Math.Max(0, sorted.Length - 1) / secretPageSize;
+            if (selected != null) requested = Array.FindIndex(sorted, t => t.Id == selected.Id) / secretPageSize;
+            page = Math.Clamp(requested, 0, last);
+            int start = page * secretPageSize;
+            back.IsEnabled = page > 0;
+            forward.IsEnabled = page < last;
+            pager.IsVisible = sorted.Length > 0;
+            summary.Text = (page + 1).ToString();
+            var rows = sorted.Skip(start).Take(secretPageSize).Select(t =>
+                {
+                    var project = ProjectName(t);
+                    var color = colors.GetValueOrDefault(project, "#94A3B8");
+                    var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + t.Name);
+                    var menu = new MenuFlyout();
+                    copy.ContextFlyout = menu;
+                    copy.Click += (_, e) =>
+                    {
+                        e.Handled = true;
+                        if (!manager.IsOpen || busy) return;
+                        menu.Items.Clear();
+                        foreach (var field in EntryFields(t).Where(f => f.Text != null || f.Protected.HasValue))
+                        {
+                            var option = new MenuItem { Header = field.Name };
+                            option.Click += async (_, _) => await RunAction(() => CopyField(t, field));
+                            menu.Items.Add(option);
+                        }
+                        if (menu.Items.Count > 0) menu.ShowAt(copy);
+                    };
+                    copy.DetachedFromVisualTree += (_, _) => menu.Hide();
+                    var actions = Row(copy, DeleteButton(t));
+                    actions.Spacing = 2;
+                    return new ListBoxItem
+                    {
+                        Tag = t, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        BorderThickness = new Thickness(4, 0, 0, 0), BorderBrush = Brush.Parse(color),
+                        Padding = new Thickness(10, 4, 8, 4),
+                        Content = SecretColumns((favorites.Contains(t.Id) ? "★  " : "") + t.Name,
+                            project, KindName(t.Kind), tagIndex[t.Id], actions)
+                    };
+                }).ToArray();
+            syncing = true;
+            try { list.ItemsSource = rows; }
+            finally { syncing = false; }
+            list.IsVisible = rows.Length > 0;
+            empty.IsVisible = !list.IsVisible;
+            empty.Text = catalog.Length == 0 ? Ui.Text("Добавьте первую запись.") : Ui.Text("Подходящих записей нет.");
+            if (selected != null)
+            {
+                Display(selected);
+                selected = null;
+            }
+            else SyncSelection();
+            if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+        }
+        back.Click += (_, _) => Filter(page - 1);
+        forward.Click += (_, _) => Filter(page + 1);
+        size.SelectionChanged += (_, _) =>
+        {
+            if (size.SelectedItem is not int count || count == secretPageSize) return;
+            int first = page * secretPageSize;
+            secretPageSize = count;
+            Filter(first / count);
+        };
+        Layout();
+        list.SelectionChanged += async (_, _) =>
+        {
+            if (syncing || list.SelectedItem is not ListBoxItem { Tag: SecretTitle item }) return;
+            if (busy) { SyncSelection(); return; }
+            if (hasChanges?.Invoke() == true)
+            {
+                SyncSelection();
+                await RunNavigation(() => { Display(item); return Task.CompletedTask; });
+            }
+            else Display(item);
+        };
+        related.IsCheckedChanged += (_, _) => Filter();
+        starred.IsCheckedChanged += (_, _) => Filter();
+        search.TextChanged += (_, _) => Filter();
+        Filter();
+    }
+
+    private const string ExportIcon = "M11 16V6L7 10L5.5 8.5L12 2L18.5 8.5L17 10L13 6V16Z M3 14H5V20H19V14H21V22H3Z";
+    private const string CopyPath = "M3 2H15V5H13V4H5V16H6V18H3Z M8 7H21V22H8Z M10 9V20H19V9Z";
+    private const string TrashPath = "M3 5H21V7H3Z M9 2H15V4H9Z M5 8H7V20H17V8H19V22H5Z M9 9H11V18H9Z M13 9H15V18H13Z";
+    private const string EditPath = "M3 16L15 4L20 9L8 21H3Z M17 2L19 0L24 5L22 7Z";
+    private const string EyePath = "M1 12 Q12 -4 23 12 Q12 28 1 12Z M4 12 Q12 0 20 12 Q12 24 4 12Z M9 12 A3 3 0 1 0 15 12 A3 3 0 1 0 9 12Z";
+    private const string HiddenPath = "M1 3L3 1L23 21L21 23Z M2 12Q4 8 6 8L8 10L5 12Q9 17 13 17L15 19Q7 21 2 12Z M9 5Q17 3 23 12L19 17L17 15L20 12Q16 7 11 7Z";
+    private const string Mask = "••••••••••••";
+
+    private static Grid ColumnGrid() => new() { ColumnDefinitions = new ColumnDefinitions("1.3*,1*,1.05*,1.55*,70"), ColumnSpacing = 10 };
+
+    private static Grid SecretColumns(string name, string project, string type, string[] tags, Control actions)
+    {
+        var row = ColumnGrid();
+        var labels = new[] { name, project, type };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var cell = Label(labels[i], 14);
+            cell.VerticalAlignment = VerticalAlignment.Center;
+            cell.TextWrapping = TextWrapping.NoWrap;
+            cell.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTip.SetTip(cell, labels[i]);
+            Grid.SetColumn(cell, i);
+            row.Children.Add(cell);
+        }
+        var badges = TableTags(tags);
+        Grid.SetColumn(badges, 3);
+        row.Children.Add(badges);
+        Grid.SetColumn(actions, 4);
+        row.Children.Add(actions);
+        return row;
+    }
+
+    private static Button SecretIcon(string path, string hint)
+    {
+        var button = new Button { Content = Glyph(path), Width = 34, Height = 34, Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+        button.Classes.Add("footerTool");
+        ToolTip.SetTip(button, hint);
+        AutomationProperties.SetName(button, hint);
+        return button;
+    }
+
+    private Button DeleteButton(SecretTitle title)
+    {
+        var button = SecretIcon(TrashPath, Ui.Text("Удалить") + " · " + title.Name);
+        button.Click += async (_, _) => await RunNavigation(async () =>
+        {
+            if (!manager.IsOpen) return;
+            var dialog = PinWindow(Ui.Text("Удалить запись"));
+            var remove = new Button { Content = Ui.Text("Удалить") };
+            remove.Classes.Add("danger");
+            var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true, IsDefault = true };
+            remove.Click += (_, _) => dialog.Close(true);
+            cancel.Click += (_, _) => dialog.Close(false);
+            var files = title.Kind == SecretKind.Age ? manager.AttachedFiles(title.Id) : [];
+            var detach = new CheckBox { Content = Ui.Text("Удалить файлы из проекта") };
+            var erase = new CheckBox { Content = Ui.Text("Удалить файлы с диска"), IsEnabled = false };
+            var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12, Children = {
+                Label(title.ToString(), 19), Label(title.Kind == SecretKind.Age
+                    ? Ui.Text("Удалить ключ age? Без копии ключа вы можете потерять доступ к файлам SOPS.")
+                    : Ui.Text("Удалить эту запись? Связанные записи сохранятся.")) } };
+            if (files.Length != 0)
+            {
+                dialog.Width = 560;
+                panel.Children.Add(Label(Ui.Text("К этому ключу привязаны файлы:") + " " + files.Length));
+                panel.Children.Add(new ScrollViewer { MaxHeight = 165, Content = Label(string.Join("\n", files), 14) });
+                var note = Label(Ui.Text("Файлы останутся в проекте с выключенным режимом SOPS. Содержимое не изменится."), 14);
+                detach.IsCheckedChanged += (_, _) =>
+                {
+                    erase.IsEnabled = detach.IsChecked == true;
+                    if (!erase.IsEnabled) erase.IsChecked = false;
+                    note.IsVisible = !erase.IsEnabled;
+                };
+                panel.Children.Add(detach);
+                panel.Children.Add(erase);
+                panel.Children.Add(note);
+            }
+            panel.Children.Add(Row(remove, cancel));
+            dialog.Content = panel;
+            pinDialog = dialog;
+            try
+            {
+                if (!await dialog.ShowDialog<bool>(this) || pendingSystemLock || !manager.IsOpen) return;
+            }
+            finally { pinDialog = null; status.Text = ""; }
+            var deleting = erase.IsChecked == true && detach.IsChecked == true;
+            if (deleting && !await ConfirmDiscard(message: Ui.Text("Безвозвратно удалить с диска все перечисленные файлы вместе с ключом?"),
+                    title: Ui.Text("Удалить файлы с диска"))) return;
+            var failed = manager.DeleteEntry(title.Id, detach.IsChecked == true, deleting ? files : []);
+            ForgetConfigurationKey(title.Id, files, deleting ? files.Except(failed, FileComparison).ToArray() : []);
+            PersonalSecrets();
+            if (failed.Length != 0) status.Text = Ui.Text("Ключ удалён. Не удалось удалить с диска:") + " " + string.Join(", ", failed);
+        });
+        return button;
+    }
+
+    private sealed record EntryField(string Name, string? Text, SecretField? Protected = null);
+
+    private IEnumerable<EntryField> EntryFields(SecretTitle title) =>
+        EntryFields(title, manager.Details(title.Id), manager.HasValue(title.Id, SecretField.Passphrase),
+            manager.HasValue(title.Id, SecretField.PrivateNote));
+
+    private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool phrase, bool note)
+    {
+        if (info.Login.Length > 0) yield return new(Ui.Text("Логин"), info.Login);
+        if (info.Algorithm.Length > 0) yield return new(Ui.Text("Алгоритм"), info.Algorithm);
+        if (info.PublicKey.Length > 0) yield return new(Ui.Text("Публичный ключ"), info.PublicKey);
+        else if (title.Kind is SecretKind.Ssh or SecretKind.Age) yield return new(Ui.Text("Публичный ключ"), null);
+        yield return new(ValueName(title.Kind), null, SecretField.Value);
+        if (phrase)
+            yield return new(Ui.Text("Парольная фраза"), null, SecretField.Passphrase);
+        if (info.Service.Length > 0) yield return new(Ui.Text("Сервис / URL"), info.Service);
+        if (info.Purpose.Length > 0) yield return new(Ui.Text("Назначение"), info.Purpose);
+        if (info.Scopes.Length > 0) yield return new(Ui.Text("Права доступа"), info.Scopes);
+        if (info.Expires != null) yield return new(Ui.Text("Действует до"), info.Expires.Value.ToString("yyyy-MM-dd"));
+        if (info.Note.Length > 0) yield return new(Ui.Text("Заметка"), info.Note);
+        if (note)
+            yield return new(Ui.Text("Защищённая заметка"), null, SecretField.PrivateNote);
+    }
+
+    private async Task CopyField(SecretTitle title, EntryField field)
+    {
+        if (!manager.IsOpen || pendingSystemLock) return;
+        await CopyText(field.Protected is SecretField key ? manager.ReadValue(title.Id, key) : field.Text!);
+    }
+
+    private async Task CopyText(string text)
+    {
+        var clipboard = Clipboard ?? throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
+        await clipboard.SetTextAsync(text);
+        status.Text = Ui.Text("Значение скопировано.");
+    }
+
+    private static Button CloseCardButton(Func<Task> close)
+    {
+        var button = SecretIcon("M4 5.5L5.5 4L12 10.5L18.5 4L20 5.5L13.5 12L20 18.5L18.5 20L12 13.5L5.5 20L4 18.5L10.5 12Z",
+            Ui.Text("Закрыть карточку"));
+        button.Click += async (_, _) => await close();
+        return button;
+    }
+
+    private void ShowSecret(StackPanel panel, SecretTitle title, Action<SecretTitle?> display, Action<SecretTitle> edit, Action<SecretKind, KeyDraft?, bool>? createLinked, Func<Task> close, bool fromAgent = false)
+    {
+        var info = manager.Details(title.Id);
+        var heading = Label((info.Favorite ? "★  " : "") + KindName(title.Kind), 19);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        var history = SecretIcon(HistoryPath, Ui.Text("История изменений"));
+        history.Click += async (_, _) => await RunAction(() => ShowHistory(panel, title, () => display(title), fromAgent));
+        var tools = Row(history);
+        if (!fromAgent)
+        {
+            var editButton = SecretIcon(EditPath, Ui.Text("Изменить"));
+            editButton.Click += async (_, _) => await RunAction(() => { edit(title); return Task.CompletedTask; });
+            var delete = DeleteButton(title);
+            AutomationProperties.SetName(delete, Ui.Text("Удалить запись"));
+            var exportEntry = SecretIcon(ExportIcon, Ui.Text("Экспорт записи"));
+            exportEntry.Click += async (_, _) => await RunAction(() => ExportDialog(title));
+            tools.Children.Add(exportEntry);
+            tools.Children.Add(editButton);
+            tools.Children.Add(delete);
+        }
+        tools.Children.Add(CloseCardButton(close));
+        panel.Children.Add(Pair(heading, tools, "*,Auto"));
+        SecretFields(panel, title, info, EntryFields(title), null);
+        ProjectField(panel, title);
+        var actions = Row();
+        if (!fromAgent)
+        {
+            var links = manager.EntryLinks.Where(l => l.Includes(title.Id)).ToArray();
+            if (links.Length > 0)
+            {
+                var catalog = manager.AllTitles.ToDictionary(t => t.Id);
+                foreach (var group in links.GroupBy(l => !l.Directed ? "Связанные записи" :
+                    l.First == title.Id ? "Родительские записи" : "Дочерние записи"))
+                {
+                    panel.Children.Add(Label(Ui.Text(group.Key), 17));
+                    var items = new StackPanel { Spacing = 4 };
+                    foreach (var link in group)
+                    {
+                        var target = catalog[link.Other(title.Id)];
+                        var text = $"{target}  ·  {KindName(target.Kind)}";
+                        var button = new HyperlinkButton
+                        {
+                            Content = Label(text, 14), Padding = new Thickness(0), MinHeight = 24,
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
+                        };
+                        AutomationProperties.SetName(button, text);
+                        Paint(button, HyperlinkButton.ForegroundProperty, "AccentInk");
+                        button.Click += async (_, _) => await RunNavigation(() =>
+                        {
+                            display(target);
+                            return Task.CompletedTask;
+                        });
+                        items.Children.Add(button);
+                    }
+                    panel.Children.Add(items);
+                }
+            }
+            actions.Children.Add(Action(Ui.Text("Связать"), () => ChooseLinks(title, createLinked!, () => display(title)), "accent"));
+        }
+        if (manager.History(title.Id).FirstOrDefault() is { } last)
+            actions.Children.Add(Action(Ui.Text("Откатить к предыдущей версии"), () => Restore(title, last, fromAgent), "danger"));
+        if (actions.Children.Count > 0) panel.Children.Add(actions);
+        EntryDates(panel, info);
+    }
+
+    private void ProjectField(StackPanel panel, SecretTitle title) =>
+        SecretDetail(panel, title, new(Ui.Text("Проекты"), title.Project.Length == 0 ? Ui.Text("Без проекта") :
+            string.Join(", ", manager.Projects.Where(p => p.Entries.Contains(title.Id)).Select(p => p.Name))), null);
+
+    private static void EntryDates(StackPanel panel, SecretDetails info)
+    {
+        var dates = new List<string>();
+        if (info.Created is { } created) dates.Add($"{Ui.Text("Создано")}  {created.LocalDateTime:dd.MM.yyyy HH:mm}");
+        if (info.Updated is { } updated) dates.Add($"{Ui.Text("Изменено")}  {updated.LocalDateTime:dd.MM.yyyy HH:mm}");
+        if (dates.Count == 0) return;
+        var line = Label(string.Join("    ·    ", dates), 13);
+        line.Classes.Add("secondary");
+        panel.Children.Add(line);
+    }
+
+    private void SecretFields(StackPanel panel, SecretTitle title, SecretDetails info, IEnumerable<EntryField> fields, Guid? revision)
+    {
+        void Detail(EntryField field) => SecretDetail(panel, title, field, revision);
+        Detail(new(Ui.Text("Название"), title.Name));
+        foreach (var field in fields) Detail(field);
+        if (info.Tags.Length > 0)
+            panel.Children.Add(Pair(Label(Ui.Text("Теги"), 14), TagBadges(SecretTags.Parse(info.Tags)), "136,*"));
+    }
+
+    private void SecretDetail(StackPanel panel, SecretTitle title, EntryField field, Guid? revision)
+    {
+        string Read(SecretField key) => revision is Guid version
+            ? manager.HistoricalValue(title.Id, version, key) : manager.ReadValue(title.Id, key);
+        var caption = Label(field.Name, 14);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        var value = new TextBox { IsReadOnly = true, IsUndoEnabled = false, TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 130, Text = field.Protected.HasValue ? Mask : field.Text,
+            VerticalContentAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(value, field.Name);
+        var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + field.Name);
+        copy.Click += async (_, _) => await RunAction(async () =>
+        {
+            if (!manager.IsOpen || pendingSystemLock) return;
+            await CopyText(field.Protected is SecretField key ? Read(key) : field.Text!);
+        });
+        var buttons = Row();
+        buttons.Spacing = 2;
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        buttons.VerticalAlignment = VerticalAlignment.Center;
+        if (field.Protected is SecretField key)
+        {
+            bool revealed = false;
+            var show = SecretIcon(EyePath, Ui.Text("Показать") + " · " + field.Name);
+            show.Click += async (_, _) => await RunAction(() =>
+            {
+                if (!manager.IsOpen || pendingSystemLock) return Task.CompletedTask;
+                value.Text = revealed ? Mask : Read(key);
+                revealed = !revealed;
+                show.Content = Glyph(revealed ? HiddenPath : EyePath);
+                var hint = Ui.Text(revealed ? "Скрыть" : "Показать") + " · " + field.Name;
+                AutomationProperties.SetName(show, hint);
+                ToolTip.SetTip(show, hint);
+                status.Text = "";
+                return Task.CompletedTask;
+            });
+            buttons.Children.Add(show);
+        }
+        if (field.Protected.HasValue || field.Text != null) buttons.Children.Add(copy);
+        if (revision == null && title.Kind is SecretKind.Ssh or SecretKind.Age &&
+            (field.Protected == SecretField.Value || field.Name == Ui.Text("Публичный ключ")))
+        {
+            buttons.Children.Add(SaveKeyButton(title.Kind, field.Protected.HasValue, () => title.Name,
+                () => manager.Details(title.Id).PublicKey, () => manager.ReadValue(title.Id),
+                () => manager.ReadValue(title.Id, SecretField.Passphrase)));
+            if (field.Text == null && !field.Protected.HasValue) value.Watermark = Ui.Text("Будет получен при сохранении");
+        }
+        foreach (Button button in buttons.Children) button.Width = button.Height = 30;
+        buttons.Margin = new Thickness(0, 0, 3, 0);
+        value.InnerRightContent = buttons;
+        panel.Children.Add(Pair(caption, value, "136,*"));
+    }
+    private static Button DialogButton(string text, string? role = null)
+    {
+        var button = new Button { Content = text, Height = 38, HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (role != null) button.Classes.Add(role);
+        return button;
+    }
+
+    private async Task ChooseLinks(SecretTitle item, Action<SecretKind, KeyDraft?, bool> create, System.Action refresh)
+    {
+        var dialog = PinWindow(Ui.Text("Связать"));
+        dialog.Width = 560;
+        var links = manager.EntryLinks.Where(l => l.Directed).ToArray();
+        var children = links.Select(l => l.First).ToHashSet();
+        var parents = links.Select(l => l.Second).ToHashSet();
+        var related = manager.Related(item.Id).ToHashSet();
+        var child = new RadioButton { Content = Ui.Text("Как дочернюю"), IsEnabled = !children.Contains(item.Id) };
+        var parent = new RadioButton { Content = Ui.Text("Как родительскую"), IsEnabled = !parents.Contains(item.Id) };
+        child.IsChecked = child.IsEnabled;
+        parent.IsChecked = !child.IsEnabled;
+        var search = new TextBox { Watermark = Ui.Text("Поиск по названию или проекту") };
+        var options = manager.AllTitles.Where(t => t.Id != item.Id).Select(t => new CheckBox
+        {
+            Content = $"{t}  ·  {KindName(t.Kind)}", Tag = t.Id, IsChecked = related.Contains(t.Id)
+        }).ToArray();
+        var choices = new StackPanel { Spacing = 4 };
+        foreach (var option in options) choices.Children.Add(option);
+        var empty = Label(Ui.Text("Подходящих записей нет."));
+        choices.Children.Add(empty);
+        var save = DialogButton(Ui.Text("Связать"), "accent");
+        var add = DialogButton(Ui.Text("Создать новую запись"));
+        var cancel = DialogButton(Ui.Text("Отмена"));
+        cancel.IsCancel = true;
+        cancel.Click += (_, _) => dialog.Close(false);
+        bool Dirty() => options.Any(o => (o.IsChecked == true) != related.Contains((Guid)o.Tag!));
+        void Update()
+        {
+            foreach (var option in options)
+            {
+                var id = (Guid)option.Tag!;
+                var incompatible = child.IsChecked == true ? parents.Contains(id) : children.Contains(id);
+                option.IsVisible = (related.Contains(id) || !incompatible) &&
+                    option.Content!.ToString()!.Contains(search.Text ?? "", StringComparison.OrdinalIgnoreCase);
+            }
+            empty.IsVisible = !options.Any(o => o.IsVisible);
+            save.IsEnabled = Dirty();
+            add.IsEnabled = !save.IsEnabled;
+        }
+        foreach (var option in options) option.IsCheckedChanged += (_, _) => Update();
+        child.IsCheckedChanged += (_, _) =>
+        {
+            foreach (var option in options.Where(o => !related.Contains((Guid)o.Tag!))) option.IsChecked = false;
+            Update();
+        };
+        search.TextChanged += (_, _) => Update();
+        Update();
+        Func<Task>? start = null;
+        add.Flyout = NewSecretMenu((kind, draft) => create(kind, draft, child.IsChecked == true),
+            action => { start = action; dialog.Close(true); });
+        save.Click += (_, _) => dialog.Close(true);
+        dialog.Content = new StackPanel { Margin = new Thickness(24), Spacing = 14, Children = {
+            Label(item.ToString(), 19), Label(Ui.Text("Добавить запись")), Row(child, parent),
+            Label(Ui.Text("Выбрать существующие")), search, new ScrollViewer { MaxHeight = 210, Content = choices },
+            Pair(add, Pair(save, cancel), "1*,1.25*") } };
+        pinDialog = dialog;
+        status.Text = "";
+        try { if (!await dialog.ShowDialog<bool>(this) || pendingSystemLock || !manager.IsOpen) return; }
+        finally { pinDialog = null; }
+        if (start != null) { await start(); return; }
+        manager.SetLinks(item.Id, options.Where(o => o.IsChecked == true).Select(o => (Guid)o.Tag!), parent.IsChecked == true);
+        refresh();
+    }
+}

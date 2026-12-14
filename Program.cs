@@ -1,0 +1,301 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Automation;
+using Avalonia.Controls.Templates;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Platform;
+using Avalonia.Markup.Xaml.Styling;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Skopka.Studio;
+
+internal static class Program
+{
+    [STAThread]
+    public static void Main(string[] args) =>
+        AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+}
+
+public sealed class App : Application
+{
+    public override void Initialize()
+    {
+        var fluent = new FluentTheme();
+        fluent.Palettes[ThemeVariant.Dark] = new ColorPaletteResources { Accent = Color.Parse("#80DFBF") };
+        fluent.Palettes[ThemeVariant.Light] = new ColorPaletteResources { Accent = Color.Parse("#11654E") };
+        Styles.Add(fluent);
+        RequestedThemeVariant = ThemeVariant.Dark;
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            Ui.LoadLanguage(StudioWindow.SettingsDirectory);
+            FileStream? instance = null;
+            try { instance = StudioLock.Start(StudioWindow.SettingsDirectory); }
+            catch (StudioInUseException ex) { desktop.MainWindow = StartupMessage(ex.Message); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                desktop.MainWindow = StartupMessage(Ui.Text("Не удалось открыть папку настроек или файл блокировки. Проверьте права доступа и свободное место на диске."));
+            }
+            if (instance != null)
+            {
+                desktop.Exit += (_, _) => instance.Dispose();
+                try { desktop.MainWindow = new StudioWindow(); }
+                catch (InvalidDataException ex) { desktop.MainWindow = StartupMessage(ex.Message); }
+            }
+        }
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    private static Window StartupMessage(string message)
+    {
+        var close = new Button { Content = Ui.Text("Закрыть"), IsDefault = true, IsCancel = true,
+            HorizontalAlignment = HorizontalAlignment.Right };
+        var window = new Window
+        {
+            Title = "Skopka Studio", Width = 420, SizeToContent = SizeToContent.Height,
+            CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(24), Spacing = 20,
+                Children = { new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 16 }, close }
+            }
+        };
+        close.Click += (_, _) => window.Close();
+        return window;
+    }
+}
+
+internal sealed partial class StudioWindow : Window
+{
+    internal static readonly string SettingsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Skopka", "Studio");
+    private readonly SecretManager manager;
+    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, MinHeight = 24 };
+    private StackPanel body = new();
+    private bool busy;
+
+    public StudioWindow() : this(new SecretManager(Path.Combine(SettingsDirectory, "vault.bin"))) { }
+
+    private readonly string preferences;
+
+    private readonly Func<Task<bool>> hardwareAvailable;
+
+    internal StudioWindow(SecretManager manager, string? preferencesDirectory = null, Func<Task<bool>>? hardwareAvailable = null)
+    {
+        this.manager = manager;
+        this.hardwareAvailable = hardwareAvailable ?? (() => Task.Run(SessionKey.HardwareAvailable));
+        preferences = preferencesDirectory ?? SettingsDirectory;
+        workspaceTabs = allTabs;
+        if (preferencesDirectory != null) Ui.LoadLanguage(preferences);
+        Title = "Skopka Studio";
+        var assets = new Uri("avares://Skopka.Studio/Assets/");
+        Styles.Add(new StyleInclude(assets) { Source = new Uri(assets, "Brand.axaml") });
+        using var icon = AssetLoader.Open(new Uri(assets, "studio.png"));
+        Icon = new WindowIcon(icon);
+        status.Classes.Add("secondary");
+        Width = 1100; Height = 740; MinWidth = 870; MinHeight = 540;
+        RememberWindowSize();
+        Closed += (_, _) => manager.Dispose();
+        WatchConfigurationTabs();
+        bool approvedClose = false;
+        Closing += async (_, e) =>
+        {
+            if (busy) { e.Cancel = true; return; }
+            if (approvedClose) return;
+            bool pending = hasChanges?.Invoke() == true;
+            bool fieldEdit = pending && section == sopsNav && returnToCard == null;
+            bool drafts = fieldEdit || AllTabSets.Any(set => set.Open.Any(t => !t.Protected && t.Dirty));
+            if (!pending && !drafts) return;
+            if (drafts && manager.IsOpen)
+            {
+                if (!TrySaveDrafts()) { e.Cancel = true; return; }
+                if (!pending || fieldEdit) return;
+            }
+            e.Cancel = true;
+            bool exit = false;
+            await RunAction(async () =>
+            {
+                if (pending && !fieldEdit && !await ConfirmDiscard()) return;
+                if (drafts && !manager.IsOpen)
+                {
+                    if (!manager.Exists) exit = await ConfirmDiscard(message: Ui.Text("Без контейнера черновики не сохранятся. Выйти и потерять правки?"));
+                    else exit = await ConfirmLockedDrafts();
+                }
+                else exit = true;
+            });
+            if (!exit || pendingSystemLock) return;
+            approvedClose = true;
+            hasChanges = null;
+            Close();
+        };
+        BuildShell();
+        WatchSystemSession();
+        WatchIdleTime();
+        WatchMouseNavigation();
+        Home();
+    }
+
+    private sealed record WindowSize(double Width, double Height, bool Maximized);
+
+    private void RememberWindowSize()
+    {
+        var path = Path.Combine(preferences, "window-size.json");
+        var normal = new WindowSize(Width, Height, false);
+        try
+        {
+            if (File.Exists(path) && JsonSerializer.Deserialize<WindowSize>(File.ReadAllText(path)) is { } saved &&
+                double.IsFinite(saved.Width) && double.IsFinite(saved.Height) && saved.Width > 0 && saved.Height > 0)
+            {
+                var screen = Screens.Primary;
+                var maxWidth = screen == null ? 16384 : screen.WorkingArea.Width / screen.Scaling - 16;
+                var maxHeight = screen == null ? 16384 : screen.WorkingArea.Height / screen.Scaling - 48;
+                Width = Math.Clamp(saved.Width, MinWidth, Math.Max(MinWidth, maxWidth));
+                Height = Math.Clamp(saved.Height, MinHeight, Math.Max(MinHeight, maxHeight));
+                normal = new WindowSize(Width, Height, saved.Maximized);
+                if (saved.Maximized) WindowState = WindowState.Maximized;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+
+        SizeChanged += (_, e) =>
+        {
+            if (WindowState == WindowState.Normal && e.NewSize.Width >= MinWidth && e.NewSize.Height >= MinHeight)
+                normal = new WindowSize(e.NewSize.Width, e.NewSize.Height, false);
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty && WindowState is WindowState.Normal or WindowState.Maximized)
+                normal = normal with { Maximized = WindowState == WindowState.Maximized };
+        };
+        Closed += (_, _) =>
+        {
+            try
+            {
+                Directory.CreateDirectory(preferences);
+                File.WriteAllText(path, JsonSerializer.Serialize(normal));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        };
+    }
+
+    private static TextBlock Label(string text, int size = 15) =>
+        new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
+
+    private Button Action(string title, Func<Task> run, string? role = null)
+    {
+        var button = new Button { Content = title, MinHeight = 38, VerticalContentAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center };
+        if (role != null) button.Classes.Add(role);
+        button.Click += async (_, _) => await RunAction(run);
+        return button;
+    }
+
+    private Func<bool>? hasChanges;
+
+    private async Task<bool> ConfirmDiscard(Window? owner = null, string? message = null, string? title = null,
+        string discard = "Да", string keep = "Нет")
+    {
+        if (pendingSystemLock) return false;
+        var dialog = PinWindow(title ?? Ui.Text("Несохранённые изменения"));
+        var yes = new Button { Content = Ui.Text(discard), MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+        yes.Classes.Add("danger");
+        var no = new Button { Content = Ui.Text(keep), IsCancel = true, IsDefault = true,
+            MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+        yes.Click += (_, _) => dialog.Close(true);
+        no.Click += (_, _) => dialog.Close(false);
+        dialog.Content = new StackPanel { Margin = new Thickness(24), Spacing = 18, Children = {
+            Label(message ?? Ui.Text("Есть несохранённые изменения. Если продолжить, они будут потеряны. Продолжить без сохранения?")),
+            Row(yes, no) } };
+        dialog.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => no.Focus(), Avalonia.Threading.DispatcherPriority.Input);
+        var previous = pinDialog;
+        pinDialog = dialog;
+        try { return await dialog.ShowDialog<bool>(owner ?? this) && !pendingSystemLock; }
+        finally { pinDialog = previous; status.Text = ""; }
+    }
+
+    private Task RunNavigation(Func<Task> navigate) => RunAction(async () =>
+    {
+        if (finishConfigurationEdit != null && returnToCard == null)
+        {
+            if (!await finishConfigurationEdit()) return;
+        }
+        else if (hasChanges?.Invoke() == true && !await ConfirmDiscard()) return;
+        if (!pendingSystemLock) await navigate();
+    });
+
+    private async Task RunAction(Func<Task> run)
+    {
+        if (busy) return;
+        busy = true;
+        body.IsEnabled = false;
+        editorCommands.IsEnabled = false;
+        status.Text = Ui.Text("Выполняется…");
+        try { await run(); }
+        catch (CryptographicException) { status.Text = Ui.Text("Неверный пароль или повреждённое хранилище."); }
+        catch (JsonException) { status.Text = Ui.Text("Проверьте синтаксис JSON. Строки вводятся в двойных кавычках."); }
+        catch (YamlDotNet.Core.YamlException) { status.Text = Ui.Text("Не удалось прочитать структуру YAML."); }
+        catch (OperationCanceledException) { status.Text = Ui.Text("Время ожидания истекло."); }
+        catch (Exception ex) { status.Text = ex is IOException or InvalidOperationException or InvalidDataException ? ex.Message : Ui.Text("Операция завершилась ошибкой."); }
+        finally
+        {
+            busy = false;
+            if (pendingSystemLock)
+            {
+                pendingSystemLock = false;
+                LockStudio(false);
+                if (Content is Control shell) shell.IsVisible = true;
+            }
+            body.IsEnabled = true;
+            editorCommands.IsEnabled = section != sopsNav || returnToCard == null;
+        }
+    }
+
+    private void Page(string heading, Guid? entry = null)
+    {
+        displayEntry = null;
+        returnToCard = null;
+        if (section != sopsNav) RememberPage(entry);
+        hasChanges = null;
+        RefreshSessionActions();
+        RefreshProjects();
+        work.Offset = default;
+        body = new StackPanel { Spacing = 16, Margin = new Thickness(36, 34) };
+        body.Children.Add(new TextBlock { Text = heading, FontSize = 32, FontWeight = FontWeight.SemiBold });
+        work.Content = body;
+        status.Text = "";
+    }
+
+    private static StackPanel Row(params Control[] controls)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var control in controls) row.Children.Add(control);
+        return row;
+    }
+
+    private readonly Dictionary<Guid, string> lastSopsFolders = new();
+
+    private async Task<string?> Pick(string title, string[] patterns, bool rememberFolder = true)
+    {
+        var project = manager.CurrentProject?.Id;
+        var folder = rememberFolder && project.HasValue ? lastSopsFolders.GetValueOrDefault(project.Value) : null;
+        var start = Path.IsPathFullyQualified(folder ?? "") && Directory.Exists(folder)
+            ? await StorageProvider.TryGetFolderFromPathAsync(folder) : null;
+        var selection = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+            SuggestedStartLocation = start,
+            Title = title, FileTypeFilter = [new FilePickerFileType(title) { Patterns = patterns }]
+        });
+        var path = selection.FirstOrDefault()?.TryGetLocalPath();
+        if (project.HasValue && rememberFolder && Path.GetDirectoryName(path) is string directory)
+            lastSopsFolders[project.Value] = directory;
+        return path;
+    }
+
+}
