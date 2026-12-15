@@ -70,7 +70,21 @@ for entry in "$bin/"*; do
   leaf=$(basename "$entry")
   case "$leaf" in
     Skopka.Studio) continue ;;
-    *.dylib) codesign --force --sign - "$entry" ;;
+    *.dylib)
+      # Some .NET runtime signatures have inconsistent embedded timestamps.
+      # Only retry this diagnostic on staged runtime libraries from the restored pack.
+      if ! codesign --force --sign - "$entry" 2>"$work/sign.log"; then
+        cat "$work/sign.log" >&2
+        grep -q 'timestamps differ' "$work/sign.log" || exit 1
+        pack="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.netcore.app.runtime.$rid/${STUDIO_MAC_RUNTIME:-10.0.16}/runtimes/$rid/native/$leaf"
+        cmp "$entry" "$pack"
+        xcrun codesign_allocate -i "$pack" -r -o "$work/restaged.dylib"
+        chmod 755 "$work/restaged.dylib"
+        codesign --sign - "$work/restaged.dylib"
+        mv "$work/restaged.dylib" "$entry"
+      fi
+      codesign --verify --strict "$entry"
+      ;;
   esac
   mv "$entry" "$resources/runtime/$leaf"
   ln -s "../Resources/runtime/$leaf" "$entry"
