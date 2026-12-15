@@ -10,7 +10,16 @@ internal sealed partial class StudioWindow
 {
     private CancellationTokenSource? startupCheck;
 
-    internal void EnableStartupUpdateCheck(Action<string>? launchInstaller = null, Func<Uri, Task<bool>>? openRelease = null)
+    internal Func<string, CancellationToken, Task> UpdateLauncher { get; set; } = LaunchInstaller;
+    internal Func<Uri, Task<bool>>? OpenRelease { get; set; }
+
+    private bool HasPendingUpdateEdits() => recovery.Count > 0 || hasChanges?.Invoke() == true ||
+        AllTabSets.Any(set => set.Open.Any(t => t.Dirty));
+
+    private static bool CanInstall(StudioUpdates.Result update) =>
+        StudioUpdates.Installer != null && update.Package != null && update.Digest != null;
+
+    internal void EnableStartupUpdateCheck()
     {
         Opened += CheckOnce;
         Closed += (_, _) => startupCheck?.Cancel();
@@ -27,34 +36,49 @@ internal sealed partial class StudioWindow
                 var update = await StudioUpdates.Check(UpdateClient, cancel.Token);
                 if (update.IsError || update.Release == null || cancel.IsCancellationRequested) return;
                 // Never cover another dialog or interrupt an edit with a request to quit.
-                while (busy || pinDialog != null || pendingSystemLock || WindowState == WindowState.Minimized || recovery.Count > 0 ||
-                    hasChanges?.Invoke() == true || AllTabSets.Any(set => set.Open.Any(t => t.Dirty)))
+                while (busy || pinDialog != null || pendingSystemLock || WindowState == WindowState.Minimized ||
+                    HasPendingUpdateEdits())
                     await Task.Delay(400, cancel.Token);
                 if (!IsVisible || cancel.IsCancellationRequested) return;
-                var launched = false;
-                var previous = status.Text;
-                var error = status.Classes.Contains("error");
-                await RunAction(async () =>
-                {
-                    SetStatus(previous ?? "", error);
-                    launched = await OfferUpdate(update, launchInstaller ?? LaunchInstaller, openRelease);
-                });
-                if (launched && IsVisible) Close();
+                await PresentUpdate(update);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
             finally { startupCheck = null; }
         }
     }
 
-    private static void LaunchInstaller(string path)
+    private async Task PresentUpdate(StudioUpdates.Result update)
     {
-        using var process = Process.Start(new ProcessStartInfo(path)
+        if (!IsVisible || busy || pendingSystemLock || pinDialog != null) return;
+        var launched = false;
+        var previous = status.Text;
+        var error = status.Classes.Contains("error");
+        await RunAction(async () =>
         {
-            UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path)!
+            SetStatus(previous ?? "", error);
+            launched = await OfferUpdate(update);
         });
+        if (launched && IsVisible) Close();
     }
 
-    private async Task<bool> OfferUpdate(StudioUpdates.Result update, Action<string> launch, Func<Uri, Task<bool>>? openRelease)
+    private static async Task LaunchInstaller(string path, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(path)
+        {
+            UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path)!
+        };
+#if WINDOWS
+        using var file = File.OpenRead(path);
+        await Task.Run(() => WindowsInstallerSignature.Verify(file, token), token);
+        start.Arguments = "/SP- /NORESTART /LANG=" + (Ui.English ? "en" : "ru");
+#else
+        await Task.CompletedTask;
+#endif
+        token.ThrowIfCancellationRequested();
+        using var process = Process.Start(start) ?? throw new InvalidOperationException();
+    }
+
+    private async Task<bool> OfferUpdate(StudioUpdates.Result update)
     {
         var dialog = PinWindow(Ui.Text("Обновление Skopka Studio"));
         dialog.Width = 456;
@@ -62,7 +86,7 @@ internal sealed partial class StudioWindow
         title.FontWeight = FontWeight.SemiBold;
         var version = Label(string.Format(Ui.Text("Установлена версия {0}."), StudioUpdates.DisplayVersion), 14);
         version.Classes.Add("secondary");
-        var canInstall = StudioUpdates.Installer != null && update.Package != null && update.Digest != null;
+        var canInstall = CanInstall(update);
         var explanation = Label(Ui.Text(canInstall
             ? "Studio скачает и проверит обновление, откроет установщик и закроется."
             : StudioUpdates.Installer == null
@@ -97,17 +121,22 @@ internal sealed partial class StudioWindow
             {
                 if (!canInstall)
                 {
-                    var opened = openRelease != null
-                        ? await openRelease(update.Release!)
+                    var opened = OpenRelease != null
+                        ? await OpenRelease(update.Release!)
                         : await dialog.Launcher.LaunchUriAsync(update.Release!);
                     if (!opened) throw new InvalidOperationException();
                     if (dialog.IsVisible) dialog.Close(false);
                     return;
                 }
+                progress.IsIndeterminate = true;
                 progress.IsVisible = true;
                 primary.Content = Ui.Text("Загрузка…");
                 later.Content = Ui.Text("Отмена");
-                await DownloadAndLaunch(UpdateClient, update, launch, stop.Token);
+                await DownloadAndLaunch(update, stop.Token, percent =>
+                {
+                    progress.IsIndeterminate = false;
+                    progress.Value = percent;
+                });
                 dialog.Close(true);
             }
             catch (Exception) when (stop.IsCancellationRequested) { }
@@ -134,8 +163,7 @@ internal sealed partial class StudioWindow
         }
     }
 
-    private static async Task DownloadAndLaunch(HttpClient client, StudioUpdates.Result update,
-        Action<string> launch, CancellationToken token)
+    private async Task DownloadAndLaunch(StudioUpdates.Result update, CancellationToken token, Action<int> progress)
     {
         // The feed can select a version, never a local filename or a command line.
         var name = StudioUpdates.Installer ?? throw new InvalidDataException();
@@ -144,11 +172,11 @@ internal sealed partial class StudioWindow
         var path = Path.Combine(directory.FullName, name);
         try
         {
-            await StudioUpdates.Download(client, update, path, token);
+            await StudioUpdates.Download(UpdateClient, update, path, token, progress);
             if (OperatingSystem.IsWindows())
                 File.WriteAllText(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
             token.ThrowIfCancellationRequested();
-            launch(path);
+            await UpdateLauncher(path, token);
         }
         catch
         {

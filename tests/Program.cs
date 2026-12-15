@@ -87,13 +87,32 @@ try
         catch (InvalidDataException) { }
     }
     if (downloadDir.GetFiles().Length != 0) throw new Exception("Partial installer");
-    await StudioUpdates.Download(http, update, dest, default);
+    var progress = new List<int>();
+    await StudioUpdates.Download(http, update, dest, default, progress.Add);
+    if (progress.LastOrDefault() != 100) throw new Exception("Missing download progress");
     if (!File.ReadAllBytes(dest).SequenceEqual(bytes)) throw new Exception("Installer download failed");
     try { await StudioUpdates.Download(http, update, dest, default); throw new Exception("Overwrite"); }
     catch (IOException) { }
     Console.WriteLine("PASS: installer download, trusted redirect, SHA-256, cleanup and overwrite refusal");
 }
 finally { downloadDir.Delete(true); }
+
+#if WINDOWS
+if (args is ["--verify-windows-installer", var installerPath])
+{
+    var data = File.ReadAllBytes(installerPath);
+    WindowsInstallerSignature.Verify(new MemoryStream(data), default);
+    data[data.Length / 2] ^= 1;
+    try
+    {
+        WindowsInstallerSignature.Verify(new MemoryStream(data), default);
+        throw new Exception("Modified signed payload accepted");
+    }
+    catch (CryptographicException) { }
+    Console.WriteLine("PASS: verified Skopka Authenticode signature and rejected modified installer");
+    return;
+}
+#endif
 
 if (args is ["--verify-update-feed"])
 {

@@ -54,12 +54,14 @@ internal static class UpdateWindowTests
             throw new Exception(reason);
         }
         var portable = !File.Exists(Path.Combine(AppContext.BaseDirectory, "studio.install"));
-        foreach (var mode in new[] { "current", "offline", "exit", "later", "manual", "cancel", "damaged", "install" })
+        foreach (var settings in new[] { false, true })
+        foreach (var mode in new[] { "current", "offline", "exit", "later", "manual", "portable", "dirty", "cancel", "damaged", "unsigned", "launch-error", "install" })
         {
-            if (portable && mode is ("cancel" or "damaged" or "install")) continue;
+            if (portable && mode is ("dirty" or "cancel" or "damaged" or "unsigned" or "launch-error" or "install")) continue;
+            if (!portable && mode == "portable" || !settings && mode == "dirty") continue;
             var feed = new Feed(mode);
             using var client = new HttpClient(feed);
-            var profile = Path.Combine(directory, mode);
+            var profile = Path.Combine(directory, settings ? "settings" : "startup", mode);
             var window = new StudioWindow(new SecretManager(Path.Combine(profile, "vault.bin")), profile)
             {
                 UpdateClient = client, ShowInTaskbar = false, RequestedThemeVariant = mode == "later" ? ThemeVariant.Light : ThemeVariant.Dark
@@ -67,11 +69,50 @@ internal static class UpdateWindowTests
             int launches = 0;
             string path = null;
             var opened = new List<Uri>();
-            window.EnableStartupUpdateCheck(file => { launches++; path = file; },
-                uri => { opened.Add(uri); return Task.FromResult(true); });
+            if (mode != "unsigned")
+                window.UpdateLauncher = (file, _) =>
+                {
+                    path = file;
+                    if (mode == "launch-error") throw new InvalidOperationException();
+                    launches++;
+                    return Task.CompletedTask;
+                };
+            window.OpenRelease = uri => { opened.Add(uri); return Task.FromResult(true); };
+            if (!settings) window.EnableStartupUpdateCheck();
             window.Show();
+            void Navigate(string page) => window.GetVisualDescendants().OfType<Button>().Single(b =>
+                Avalonia.Automation.AutomationProperties.GetName(b) == page).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            TextBox Editor() => window.GetVisualDescendants().OfType<TextBox>().Single(b =>
+                Avalonia.Automation.AutomationProperties.GetName(b) == "JSON");
+            if (settings)
+            {
+                if (mode == "dirty")
+                {
+                    Navigate("Конфигурация");
+                    await Task.Delay(150);
+                    Editor().Text = "draft";
+                    await Task.Delay(250);
+                }
+                Navigate("Настройки");
+                await Task.Delay(100);
+                window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Проверить обновления"))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
             Window Popup() => desktop.Windows.SingleOrDefault(w => w.Owner == window && w.IsVisible);
             await Until(() => feed.Checks > 0, "Startup check not sent");
+            if (mode == "dirty")
+            {
+                if (Popup() != null || feed.Downloads != 0 || !window.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == "Сохраните изменения перед установкой обновления." && t.Classes.Contains("error")))
+                    throw new Exception("Update allowed with an unsaved draft");
+                Navigate("Конфигурация");
+                await Task.Delay(150);
+                if (Editor().Text != "draft") throw new Exception("Update discarded draft");
+                Editor().Text = "";
+                await Task.Delay(250);
+                window.Close();
+                continue;
+            }
             if (mode is "exit" or "current" or "offline")
             {
                 await Task.Delay(100);
@@ -103,7 +144,7 @@ internal static class UpdateWindowTests
                 bitmap.Save(Path.Combine(AppContext.BaseDirectory, $"update-{mode}.png"));
             }
             if (mode == "later") Click("Позже");
-            else if (mode == "manual") Click("Открыть на GitHub");
+            else if (manual) Click("Открыть на GitHub");
             else
             {
                 Click("Установить");
@@ -113,33 +154,36 @@ internal static class UpdateWindowTests
                     Click("Отмена");
                     await Until(() => feed.Cancelled, "Transfer not cancelled");
                 }
-                if (mode == "damaged")
+                if (mode is "damaged" or "unsigned" or "launch-error")
                 {
                     await Until(() => prompt.GetVisualDescendants().OfType<HyperlinkButton>().Any(b => b.IsVisible), "Missing failure notice");
                     Click("Позже");
                 }
             }
             await Until(() => Popup() == null, "Dialog did not close");
-            if (mode == "manual" ? opened.Single().AbsoluteUri != StudioUpdates.Repository + "/releases/tag/v99.1.2" : opened.Count != 0)
+            if (manual && mode != "later" ? opened.Single().AbsoluteUri != StudioUpdates.Repository + "/releases/tag/v99.1.2" : opened.Count != 0)
                 throw new Exception("Unexpected GitHub navigation");
             if (mode == "install")
             {
                 await Until(() => !window.IsVisible, "Studio did not exit after handoff");
-                if (launches != 1 || Path.GetFileName(path) != StudioUpdates.PlatformInstaller ||
+                if (launches != 1 || feed.Downloads != 1 || Path.GetFileName(path) != StudioUpdates.PlatformInstaller ||
+                    !Path.GetFileName(Path.GetDirectoryName(path)).StartsWith("skopka-update-") ||
                     !File.ReadAllBytes(path).SequenceEqual(feed.Bytes)) throw new Exception("Unexpected installation handoff");
                 File.Delete(path);
                 Directory.Delete(Path.GetDirectoryName(path));
             }
             else
             {
-                if (!window.IsVisible || launches != 0 || mode is "later" or "manual" && feed.Downloads != 0)
+                if (mode == "launch-error" && (path == null || File.Exists(path) || Directory.Exists(Path.GetDirectoryName(path))))
+                    throw new Exception("Failed installer left temporary files");
+                if (!window.IsVisible || launches != 0 || (mode == "later" || manual) && feed.Downloads != 0)
                     throw new Exception("Installation without consent or with bad data");
                 window.Close();
             }
             if (feed.Checks != 1) throw new Exception("Repeated startup check");
         }
         Console.WriteLine(portable
-            ? "PASS: Portable startup, offline, cancellation, GitHub release link, Later and no installer"
-            : "PASS: installed startup, offline, cancellation, Later, GitHub fallback, corruption and verified installer handoff");
+            ? "PASS: Portable startup and settings, offline, cancellation, GitHub release link, Later and no installer"
+            : "PASS: installed startup and settings, protected drafts, signature rejection, offline, cancellation, Later, GitHub fallback, corruption and verified installer handoff");
     }
 }

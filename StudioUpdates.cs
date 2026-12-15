@@ -1,6 +1,5 @@
 using System.Net;
 using System.Security.Cryptography;
-using Avalonia.Platform.Storage;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -93,7 +92,8 @@ internal static class StudioUpdates
     }
 
     // Use the canonical download URL from Select and allow only GitHub's HTTPS asset redirect.
-    internal static async Task Download(HttpClient client, Result update, string destination, CancellationToken token)
+    internal static async Task Download(HttpClient client, Result update, string destination, CancellationToken token,
+        Action<int>? progress = null)
     {
         if (update.Package is not { } address || update.Digest is not { Length: 64 } digest ||
             !address.AbsoluteUri.StartsWith(Repository + "/releases/download/", StringComparison.Ordinal))
@@ -127,14 +127,20 @@ internal static class StudioUpdates
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     byte[] buffer = new byte[81920];
                     long total = 0;
-                    int count;
+                    int count, previousPercent = -1;
                     while ((count = await source.ReadAsync(buffer, limit.Token)) > 0)
                     {
                         if ((total += count) > maximum) throw new InvalidDataException();
                         hash.AppendData(buffer, 0, count);
                         await file.WriteAsync(buffer.AsMemory(0, count), limit.Token);
+                        if (response.Content.Headers.ContentLength is > 0 and { } length)
+                        {
+                            var percent = (int)Math.Min(100, total * 100 / length);
+                            if (percent != previousPercent) progress?.Invoke(previousPercent = percent);
+                        }
                     }
-                    if (total == 0 || !Convert.ToHexString(hash.GetHashAndReset()).Equals(digest, StringComparison.OrdinalIgnoreCase))
+                    if (total == 0 || response.Content.Headers.ContentLength is { } size && total != size ||
+                        !Convert.ToHexString(hash.GetHashAndReset()).Equals(digest, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException();
                 }
                 limit.Token.ThrowIfCancellationRequested();
@@ -180,56 +186,10 @@ internal sealed partial class StudioWindow
         var details = $"{Ui.Text("Версия")} {StudioUpdates.DisplayVersion}  ·  {distribution}  ·  {platform} {RuntimeInformation.ProcessArchitecture}  ·  .NET {Environment.Version}";
         var project = new HyperlinkButton { Content = "GitHub", NavigateUri = new Uri(StudioUpdates.Repository) };
         var check = new Button { Content = Ui.Text("Проверить обновления") };
-        var release = new HyperlinkButton { Content = Ui.Text("Открыть релиз"), IsVisible = false };
         var message = Label(Ui.Text("Studio проверяет обновления при запуске через GitHub Releases."), 14);
-        var download = new Button { Content = Ui.Text("Скачать обновление"), IsVisible = false };
-        var actions = Row(release, download, check);
-        StudioUpdates.Result? available = null;
-        var row = SettingRowContent(Ui.Text("Обновления"), actions, message);
+        var row = SettingRowContent(Ui.Text("Обновления"), check, message);
         CancellationTokenSource? pending = null;
         row.DetachedFromVisualTree += (_, _) => pending?.Cancel();
-        download.Click += async (_, _) =>
-        {
-            if (pending != null) { pending.Cancel(); return; }
-            if (available is not { Package: not null, Digest: not null } update) return;
-            using var cancel = new CancellationTokenSource();
-            pending = cancel;
-            check.IsEnabled = download.IsEnabled = false;
-            try
-            {
-                var name = update.Package.Segments[^1];
-                var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-                {
-                    Title = Ui.Text("Скачать обновление"), SuggestedFileName = name,
-                    DefaultExtension = Path.GetExtension(name).TrimStart('.'), ShowOverwritePrompt = false
-                });
-                if (file == null || cancel.IsCancellationRequested) return;
-                var path = file.TryGetLocalPath();
-                if (path == null || !Path.GetExtension(path).Equals(Path.GetExtension(name), StringComparison.OrdinalIgnoreCase))
-                {
-                    SetMessage(message, Ui.Text("Сохраните установщик с исходным расширением."), error: true);
-                    return;
-                }
-                if (File.Exists(path)) { SetMessage(message, Ui.Text("Файл уже существует. Выберите новое имя."), error: true); return; }
-                SetMessage(message, Ui.Text("Загрузка обновления…"));
-                download.Content = Ui.Text("Отмена");
-                download.IsEnabled = true;
-                await StudioUpdates.Download(UpdateClient, update, path, cancel.Token);
-                SetMessage(message, string.Format(Ui.Text("Установщик сохранён. Закройте Studio и запустите файл {0}."), path));
-                download.IsVisible = false;
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { SetMessage(message, update.Message); }
-            catch (Exception)
-            {
-                SetMessage(message, Ui.Text("Не удалось скачать или проверить установщик. Повторите попытку."), error: true);
-            }
-            finally
-            {
-                pending = null;
-                download.Content = Ui.Text("Скачать обновление");
-                check.IsEnabled = download.IsEnabled = true;
-            }
-        };
         check.Click += async (_, _) =>
         {
             if (pending != null) return;
@@ -237,19 +197,19 @@ internal sealed partial class StudioWindow
             using var cancel = new CancellationTokenSource();
             pending = cancel;
             check.IsEnabled = false;
-            release.IsVisible = download.IsVisible = false;
             SetMessage(message, Ui.Text("Проверяем обновления…"));
             try
             {
                 var result = await StudioUpdates.Check(UpdateClient, cancel.Token);
                 if (cancel.IsCancellationRequested) return;
                 SetMessage(message, result.Message, result.IsError);
-                available = result;
-                download.IsVisible = result.Package != null && result.Digest != null;
-                release.NavigateUri = result.Release;
-                release.IsVisible = result.Release != null && !download.IsVisible;
-                if (release.IsVisible && StudioUpdates.Installer != null)
-                    SetMessage(message, result.Message + " " + Ui.Text("Для этой платформы нет установщика с контрольной суммой."), error: true);
+                if (result.Release == null || result.IsError) return;
+                if (CanInstall(result) && HasPendingUpdateEdits())
+                {
+                    SetMessage(message, Ui.Text("Сохраните изменения перед установкой обновления."), error: true);
+                    return;
+                }
+                await PresentUpdate(result);
             }
             finally
             {

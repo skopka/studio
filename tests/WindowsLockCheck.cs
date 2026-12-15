@@ -263,10 +263,10 @@ public sealed class WindowsLockCheck : Application
                 window.UpdateClient = releases;
                 Click("Проверить обновления"); await Idle();
                 if (checkMessage.Classes.Contains("error")) throw new Exception("Stale update error style");
-                if (Named("Открыть релиз") is not HyperlinkButton { IsVisible: true } update ||
-                    update.NavigateUri?.AbsoluteUri != "https://github.com/skopka/studio/releases/tag/v99.10.0")
-                    throw new Exception("Update link missing");
-                update.BringIntoView(); await Task.Delay(260);
+                if (Active() == window || !Named("Открыть на GitHub").IsEffectivelyVisible)
+                    throw new Exception("Missing GitHub fallback in the update prompt");
+                Click("Позже"); await Idle();
+                checkMessage.BringIntoView(); await Task.Delay(260);
                 Preview("about");
                 Console.WriteLine("PASS: security card and GitHub release link");
                 Navigate("Конфигурация");
