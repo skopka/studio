@@ -28,7 +28,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.405
+      - run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
       - run: bash scripts/macos.sh
         env:
           TARGET_ARCH: ${{ matrix.runner == 'arm64-on-intel' && 'arm64' || '' }}

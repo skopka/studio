@@ -45,7 +45,7 @@ if [[ "$target" == "$host" ]]; then
   trap 'rmdir "$test_tmp" 2>/dev/null || true' EXIT
   TMPDIR="$test_tmp/" dotnet "$work/tests/Skopka.Smoke.dll"
 fi
-dotnet publish Skopka.Studio.csproj -c Release -r "$rid" --self-contained true -p:Version="$version" -p:DebugType=None -o "$bin"
+dotnet publish Skopka.Studio.csproj -c Release -r "$rid" --self-contained true -p:RuntimeFrameworkVersion="${STUDIO_MAC_RUNTIME:-10.0.16}" -p:Version="$version" -p:DebugType=None -o "$bin"
 test -f "$bin/libstudio-mac.dylib"
 cp "$work/tools/"* "$bin/"
 python3 scripts/verify-package.py "$bin" "$rid"
