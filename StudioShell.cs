@@ -656,6 +656,7 @@ internal sealed partial class StudioWindow
                 {
                     if (password != repeat.Text) throw new InvalidOperationException(Ui.Text("Пароли должны совпадать."));
                     if (replace && consent.IsChecked != true) throw new InvalidOperationException(Ui.Text("Подтвердите перезапись."));
+                    if (recovery.Count != 0) throw new InvalidOperationException(Ui.Text("Сначала разблокируйте хранилище и сохраните черновики."));
                     if (replace && manager.ScreenLocked)
                     {
                         if (password.Length < 12) throw new InvalidOperationException(Ui.Text("Нужно минимум 12 символов."));

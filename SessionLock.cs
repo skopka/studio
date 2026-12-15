@@ -67,6 +67,8 @@ internal sealed partial class StudioWindow
 
     private void LockStudio(bool full)
     {
+        secureClipboard.Clear();
+        if (Content is Control surface) surface.IsVisible = false;
         ResetNavigation();
         string? warning = null;
         try
@@ -91,6 +93,7 @@ internal sealed partial class StudioWindow
         }
         ClearDocument();
         AfterAuthentication();
+        if (Content is Control shell) shell.IsVisible = true;
         if (warning != null) status.Text = warning;
     }
 
@@ -157,7 +160,14 @@ internal sealed partial class StudioWindow
         actions.HorizontalAlignment = HorizontalAlignment.Center;
         dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(22), Spacing = 12,
             Children = { heading, entry, actions, error } };
-        pin.TextChanged += (_, _) =>
+        bool legacyLength = manager.PinDigits is not (4 or 6);
+        if (legacyLength) heading.Text = Ui.Text("Введите PIN и нажмите Enter");
+        pin.TextChanged += (_, _) => CheckPin(false);
+        pin.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter && legacyLength) { e.Handled = true; CheckPin(true); }
+        };
+        void CheckPin(bool confirm)
         {
             if (pendingSystemLock || !dialog.IsVisible) return;
             var value = pin.Text ?? "";
@@ -165,12 +175,12 @@ internal sealed partial class StudioWindow
             if (value.Length == 0) return;
             error.IsVisible = false;
             if (!value.All(char.IsAsciiDigit)) { pin.Text = ""; return; }
-            if (value.Length is not (4 or 6)) return;
+            if (value.Length is not (4 or 6) || value.Length == 4 &&
+                (manager.PinDigits == 6 || legacyLength && !confirm)) return;
             try
             {
                 if (manager.Resume(value)) { dialog.Close(true); return; }
                 if (!manager.ScreenLocked) { dialog.Close(false); return; }
-                if (value.Length == 4) return;
                 error.Text = string.Format(Ui.Text("Неверный PIN. Осталось попыток: {0}."), manager.AttemptsLeft);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Security.Cryptography.CryptographicException)
@@ -186,7 +196,7 @@ internal sealed partial class StudioWindow
             error.IsVisible = true;
             pin.Text = "";
             pin.Focus();
-        };
+        }
         dialog.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => pin.Focus(), Avalonia.Threading.DispatcherPriority.Input);
         pinDialog = dialog;
         try { await dialog.ShowDialog<bool>(this); }
@@ -257,8 +267,9 @@ internal sealed partial class StudioWindow
         return 0;
     }
 
-    private void OnComputerLocked()
+    internal void OnComputerLocked()
     {
+        secureClipboard.Clear();
         if (busy)
         {
             projectPicker.Flyout?.Hide();

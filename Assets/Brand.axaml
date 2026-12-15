@@ -1,9 +1,15 @@
-<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<Styles xmlns:local="using:Skopka.Studio" xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Styles.Resources>
     <ResourceDictionary>
       <StreamGeometry x:Key="StudioMark">M22,9 H80 Q84,9 84,13 V25 Q84,29 80,29 H25 V59 L6,47 Q3,45 3,41 V28 Q3,17 11,12 Q16,9 22,9 Z M39,42 H65 Q88,42 88,65 V69 L65,92 H0 L16,76 H58 L69,65 V62 Z M90,5 Q93,0 99,0 Q106,0 106,6 Q106,10 101,14 L96,18 H106 V23 H88 V19 L97,11 Q100,8 100,6 Q100,4 98,4 Q96,4 94,8 Z</StreamGeometry>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="SyntaxKey">#80DFBF</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxString">#BBD8FF</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxNumber">#F7C780</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxLiteral">#D6B4FF</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxComment">#95ABA7</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxEncrypted">#F5AFA3</SolidColorBrush>
           <SolidColorBrush x:Key="Canvas">#141A20</SolidColorBrush>
           <SolidColorBrush x:Key="Surface">#1C242C</SolidColorBrush>
           <SolidColorBrush x:Key="Line">#34414A</SolidColorBrush>
@@ -32,6 +38,12 @@
           <StaticResource x:Key="ListBoxBackground" ResourceKey="Surface" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="SyntaxKey">#11654E</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxString">#235990</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxNumber">#914D05</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxLiteral">#75429C</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxComment">#52665D</SolidColorBrush>
+          <SolidColorBrush x:Key="SyntaxEncrypted">#A13F36</SolidColorBrush>
           <SolidColorBrush x:Key="Canvas">#F4F6F5</SolidColorBrush>
           <SolidColorBrush x:Key="Surface">#FFFFFF</SolidColorBrush>
           <SolidColorBrush x:Key="Line">#CFDAD5</SolidColorBrush>
@@ -78,6 +90,29 @@
     <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="PART_BorderElement" Background="{TemplateBinding Background}">
+          <ScrollViewer Name="PART_ScrollViewer" Padding="{TemplateBinding Padding}"
+                        HorizontalScrollBarVisibility="{TemplateBinding (ScrollViewer.HorizontalScrollBarVisibility)}"
+                        VerticalScrollBarVisibility="{TemplateBinding (ScrollViewer.VerticalScrollBarVisibility)}">
+            <Grid>
+              <TextBlock Name="SourceHint" IsHitTestVisible="False" IsVisible="False"
+                         Foreground="{DynamicResource StudioMuted}" Text="{TemplateBinding Watermark}"/>
+              <local:SourcePresenter Name="PART_TextPresenter" VerticalAlignment="Top"
+                Text="{TemplateBinding Text, Mode=TwoWay}" TextWrapping="{TemplateBinding TextWrapping}"
+                CaretIndex="{TemplateBinding CaretIndex}" CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
+                CaretBrush="{DynamicResource AccentInk}" SelectionStart="{TemplateBinding SelectionStart}"
+                SelectionEnd="{TemplateBinding SelectionEnd}" SelectionBrush="{DynamicResource AccentInk}"
+                SelectionForegroundBrush="{DynamicResource OnAccent}"/>
+            </Grid>
+          </ScrollViewer>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="TextBox.configurationSource:empty /template/ TextBlock#SourceHint">
+    <Setter Property="IsVisible" Value="True" />
   </Style>
   <Style Selector="TextBox.configurationSource /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="{DynamicResource Canvas}" />

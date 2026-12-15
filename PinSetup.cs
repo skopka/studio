@@ -74,6 +74,7 @@ internal sealed partial class StudioWindow
                 dialog.Close(true);
                 return;
             }
+            catch (OperationCanceledException) { if (dialog.IsVisible) dialog.Close(false); return; }
             catch (System.Security.Cryptography.CryptographicException)
             { error.Text = Ui.Text("Не удалось открыть контейнер. Проверьте мастер-пароль."); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
@@ -126,6 +127,7 @@ internal sealed partial class StudioWindow
                 Ui.Text("Сохранить"), MasterInput(), current =>
                 {
                     if (next.Text != repeat.Text) throw new InvalidOperationException(Ui.Text("Пароли должны совпадать."));
+                    if (recovery.Count != 0) throw new InvalidOperationException(Ui.Text("Сначала разблокируйте хранилище и сохраните черновики."));
                     manager.ChangeMasterPassword(current, next.Text ?? "");
                 }, fields: [Labeled(Ui.Text("Новый мастер-пароль (минимум 12 символов)"), next),
                     Labeled(Ui.Text("Повторите новый пароль"), repeat)]);

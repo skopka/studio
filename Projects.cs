@@ -105,10 +105,10 @@ internal sealed partial class SecretManager
 
     private void SaveWithProjects(Library library)
     {
-        var before = store.Catalog;
-        store.Save(library.Projects, library.Files);
-        try { Session.Save(library); }
-        catch { store.Write(before); throw; }
+        Session.Save(library, store.Catalog with
+        {
+            Projects = library.Projects.Select(PublicProject.From).ToArray(), Files = library.Files
+        });
     }
 
     public StudioProject SaveProject(StudioProject project)

@@ -11,7 +11,7 @@ namespace Skopka.Studio;
 
 internal enum AgentMode { Auto, OpenSsh, Bitwarden, Custom }
 internal sealed record AgentSelection(AgentMode Mode = AgentMode.Auto, string Path = "");
-internal sealed record AgentSnapshot(AgentMode Provider, string Endpoint, bool CanAdd, AgentIdentity[] Keys);
+internal sealed record AgentSnapshot(AgentMode Provider, string Endpoint, bool CanAdd, AgentIdentity[] Keys, int Peer = 0);
 
 internal interface IStudioAgent
 {
@@ -22,8 +22,33 @@ internal interface IStudioAgent
 internal sealed class LocalAgent : IStudioAgent
 {
     internal const string WindowsPipe = @"\\.\pipe\openssh-ssh-agent";
-    private static string Tool => OperatingSystem.IsWindows()
-        ? Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh-add.exe") : "/usr/bin/ssh-add";
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint OpenSCManager(string? machine, string? database, int access);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint OpenService(nint manager, string name, int access);
+    [DllImport("advapi32.dll")]
+    private static extern bool QueryServiceStatusEx(nint service, int level, [Out] int[] status, int length, out int needed);
+    [DllImport("advapi32.dll")]
+    private static extern bool CloseServiceHandle(nint handle);
+
+    private static bool ServiceOwns(int pid)
+    {
+        var scm = OpenSCManager(null, null, 1);
+        if (scm == 0) return false;
+        try
+        {
+            var service = OpenService(scm, "ssh-agent", 4);
+            if (service == 0) return false;
+            try
+            {
+                var status = new int[9]; // SERVICE_STATUS_PROCESS
+                return QueryServiceStatusEx(service, 0, status, status.Length * sizeof(int), out _) &&
+                    status[1] == 4 && status[7] == pid && pid > 0;
+            }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(scm); }
+    }
 
     internal static IEnumerable<string> Candidates(AgentSelection selection, bool windows, string? socket, string home)
     {
@@ -72,8 +97,7 @@ internal sealed class LocalAgent : IStudioAgent
 #if WINDOWS
                 if (OperatingSystem.IsWindows() && endpoint.Equals(WindowsPipe, StringComparison.OrdinalIgnoreCase))
                 {
-                    using var service = new System.ServiceProcess.ServiceController("ssh-agent");
-                    if (service.Status == System.ServiceProcess.ServiceControllerStatus.Running) return AgentMode.OpenSsh;
+                    if (ServiceOwns(pid)) return AgentMode.OpenSsh;
                 }
 #endif
                 // OpenSSH disables process dumps, so /proc/<pid>/exe may be inaccessible.
@@ -82,7 +106,8 @@ internal sealed class LocalAgent : IStudioAgent
                 {
                     var mode = File.GetUnixFileMode(endpoint);
                     const UnixFileMode shared = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
-                    if ((mode & shared) == 0) return AgentMode.OpenSsh;
+                    if ((mode & shared) == 0 && File.ResolveLinkTarget($"/proc/{pid}/exe", true)?.FullName == "/usr/bin/ssh-agent")
+                        return AgentMode.OpenSsh;
                 }
             }
         }
@@ -92,7 +117,7 @@ internal sealed class LocalAgent : IStudioAgent
             ? AgentMode.Bitwarden : AgentMode.Custom;
     }
 
-    private static async Task<(Stream Connection, AgentMode Provider)> Connect(string path, CancellationToken token)
+    private static async Task<(Stream Connection, AgentMode Provider, int Peer)> Connect(string path, CancellationToken token)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -102,7 +127,7 @@ internal sealed class LocalAgent : IStudioAgent
             {
                 await pipe.ConnectAsync(750, token);
                 return (pipe, GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid)
-                    ? Identify(pid, path) : AgentMode.Custom);
+                    ? Identify(pid, path) : AgentMode.Custom, pid);
             }
             catch { pipe.Dispose(); throw; }
         }
@@ -114,15 +139,15 @@ internal sealed class LocalAgent : IStudioAgent
             {
                 var macPeer = MacSecurity.studio_peer(socket.SafeHandle);
                 if (macPeer < 0) throw new UnauthorizedAccessException();
-                var mode = macPeer == 1 ? AgentMode.OpenSsh :
+                var mode = macPeer > 1 ? AgentMode.OpenSsh :
                     Path.GetFileName(path) == ".bitwarden-ssh-agent.sock" ? AgentMode.Bitwarden : AgentMode.Custom;
-                return (new NetworkStream(socket, ownsSocket: true), mode);
+                return (new NetworkStream(socket, ownsSocket: true), mode, macPeer);
             }
             uint size = (uint)Marshal.SizeOf<Credentials>();
             // Linux SOL_SOCKET / SO_PEERCRED on the connected local socket.
             var provider = GetPeer(socket.SafeHandle, 1, 17, out var peer, ref size) == 0 && peer.Uid == EffectiveUser()
                 ? Identify(peer.Pid, path) : AgentMode.Custom;
-            return (new NetworkStream(socket, ownsSocket: true), provider);
+            return (new NetworkStream(socket, ownsSocket: true), provider, peer.Pid);
         }
         catch { socket.Dispose(); throw; }
     }
@@ -166,7 +191,7 @@ internal sealed class LocalAgent : IStudioAgent
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                var (connection, provider) = await Connect(path, timeout.Token);
+                var (connection, provider, peer) = await Connect(path, timeout.Token);
                 using var stream = connection;
                 if (selection.Mode is AgentMode.OpenSsh or AgentMode.Bitwarden && provider != selection.Mode) continue;
                 // RFC 9987: SSH_AGENTC_REQUEST_IDENTITIES is the only request sent to read-only providers.
@@ -177,8 +202,8 @@ internal sealed class LocalAgent : IStudioAgent
                 if (length is < 1 or > 4_194_304) throw new InvalidDataException();
                 var response = new byte[length];
                 await stream.ReadExactlyAsync(response, timeout.Token);
-                return new(provider, path, provider == AgentMode.OpenSsh && selection.Mode != AgentMode.Custom && File.Exists(Tool),
-                    ParseIdentities(response));
+                return new(provider, path, provider == AgentMode.OpenSsh && selection.Mode != AgentMode.Custom && peer > 0,
+                    ParseIdentities(response), peer);
             }
             catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException or TimeoutException
                 or OperationCanceledException or ArgumentException or InvalidDataException) { }
@@ -198,28 +223,74 @@ internal sealed class LocalAgent : IStudioAgent
     {
         if (!target.CanAdd || target.Provider != AgentMode.OpenSsh ||
             OperatingSystem.IsWindows() && target.Endpoint != WindowsPipe) throw new InvalidOperationException(Ui.Text("Агент доступен только для чтения."));
-        var start = new ProcessStartInfo(Tool)
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-            StandardInputEncoding = new UTF8Encoding(false), RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Path.GetDirectoryName(Tool)!, ArgumentList = { "-" }
-        };
-        if (OperatingSystem.IsWindows()) start.Environment.Remove("SSH_AUTH_SOCK");
-        else start.Environment["SSH_AUTH_SOCK"] = target.Endpoint;
-        start.Environment.Remove("SSH_ASKPASS");
-        start.Environment["SSH_ASKPASS_REQUIRE"] = "never";
-        using var process = Process.Start(start) ?? throw new IOException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var (connection, provider, peer) = await Connect(target.Endpoint, timeout.Token);
+        using var stream = connection;
+        await SendIdentity(stream, target, provider, peer, privateKey, timeout.Token);
+    }
+
+    internal static async Task SendIdentity(Stream stream, AgentSnapshot target, AgentMode provider, int peer,
+        string privateKey, CancellationToken token)
+    {
+        if (!target.CanAdd || provider != AgentMode.OpenSsh || target.Provider != provider || peer <= 0 || target.Peer != peer)
+            throw new InvalidOperationException(Ui.Text("Агент изменился. Обновите список и повторите выбор."));
+        var packet = IdentityPacket(privateKey);
+        try { await stream.WriteAsync(packet, token); }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(packet); }
+        byte[] response = new byte[5];
+        await stream.ReadExactlyAsync(response, token);
+        if (!response.AsSpan().SequenceEqual(new byte[] { 0, 0, 0, 1, 6 }))
+            throw new InvalidOperationException(Ui.Text("Не удалось выполнить операцию. Проверьте службу ssh-agent и обновите список."));
+    }
+
+    // The unencrypted OpenSSH private block uses RFC 9987 field order.
+    // Send only the typed key fields and comment, without check integers or padding.
+    internal static byte[] IdentityPacket(string pem)
+    {
+        static ReadOnlySpan<byte> Field(ref ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length < 4 || BinaryPrimitives.ReadUInt32BigEndian(bytes) > bytes.Length - 4)
+                throw new InvalidDataException();
+            var size = BinaryPrimitives.ReadInt32BigEndian(bytes);
+            var value = bytes.Slice(4, size);
+            bytes = bytes[(4 + size)..];
+            return value;
+        }
+        Microsoft.DevTunnels.Ssh.Keys.KeyData key;
+        if (pem.StartsWith("-----BEGIN OPENSSH PRIVATE KEY-----", StringComparison.Ordinal))
+        {
+            if (!Microsoft.DevTunnels.Ssh.Keys.KeyData.TryDecodePem(pem, out key)) throw new InvalidDataException();
+        }
+        else
+        {
+            using var pair = Microsoft.DevTunnels.Ssh.KeyPair.ImportKey(pem);
+            key = new Microsoft.DevTunnels.Ssh.Keys.OpenSshKeyFormatter().Export(pair, true);
+        }
         try
         {
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.StandardInput.WriteAsync((privateKey.TrimEnd('\r', '\n') + "\n").AsMemory(), timeout.Token);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync(timeout.Token);
-            await Task.WhenAll(output, errors);
-            if (process.ExitCode != 0) throw new InvalidOperationException(Ui.Text("Не удалось выполнить операцию. Проверьте службу ssh-agent и обновите список."));
+            ReadOnlySpan<byte> data = key.Data;
+            if (!data.StartsWith("openssh-key-v1\0"u8)) throw new InvalidDataException();
+            data = data[15..];
+            if (!Field(ref data).SequenceEqual("none"u8) || !Field(ref data).SequenceEqual("none"u8) ||
+                !Field(ref data).IsEmpty || BinaryPrimitives.ReadInt32BigEndian(data) != 1) throw new InvalidDataException();
+            data = data[4..];
+            Field(ref data);
+            var body = Field(ref data)[8..];
+            var remaining = body;
+            int fields = Encoding.ASCII.GetString(Field(ref remaining)) switch
+            {
+                "ssh-ed25519" => 3, "ssh-rsa" => 7,
+                "ecdsa-sha2-nistp256" or "ecdsa-sha2-nistp384" or "ecdsa-sha2-nistp521" => 4,
+                _ => throw new InvalidDataException()
+            };
+            for (int i = 0; i < fields; i++) Field(ref remaining);
+            int size = body.Length - remaining.Length;
+            var packet = new byte[size + 5];
+            BinaryPrimitives.WriteInt32BigEndian(packet, size + 1);
+            packet[4] = 17;
+            body[..size].CopyTo(packet.AsSpan(5));
+            return packet;
         }
-        finally { if (!process.HasExited) process.Kill(); }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key.Data); }
     }
 }

@@ -19,8 +19,11 @@ namespace Skopka.Studio;
 internal static class Program
 {
     [STAThread]
-    public static void Main(string[] args) =>
+    public static void Main(string[] args)
+    {
+        if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+    }
 }
 
 public sealed class App : Application
@@ -107,13 +110,14 @@ internal sealed partial class StudioWindow : Window
         Closed += (_, _) => manager.Dispose();
         WatchConfigurationTabs();
         bool approvedClose = false;
+        Closed += (_, _) => secureClipboard.Clear();
         Closing += async (_, e) =>
         {
             if (busy) { e.Cancel = true; return; }
             if (approvedClose) return;
             bool pending = hasChanges?.Invoke() == true;
             bool fieldEdit = pending && section == sopsNav && returnToCard == null;
-            bool drafts = fieldEdit || AllTabSets.Any(set => set.Open.Any(t => !t.Protected && t.Dirty));
+            bool drafts = recovery.Count != 0 || fieldEdit || AllTabSets.Any(set => set.Open.Any(t => !t.Protected && t.Dirty));
             if (!pending && !drafts) return;
             if (drafts && manager.IsOpen)
             {

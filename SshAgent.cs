@@ -333,7 +333,7 @@ internal sealed partial class StudioWindow
         if (pair == null || identity == null || stored.Length > 0 && AgentIdentity.Parse(stored)?.Blob != identity.Blob)
             throw new InvalidOperationException(Ui.Text("Проверьте приватный ключ, парольную фразу и соответствие публичному ключу."));
         var fresh = await Agent.List(agentSelection);
-        if (!fresh.CanAdd || fresh.Provider != target.Provider || fresh.Endpoint != target.Endpoint)
+        if (!fresh.CanAdd || fresh.Peer != target.Peer || fresh.Provider != target.Provider || fresh.Endpoint != target.Endpoint)
             throw new InvalidOperationException(Ui.Text("Агент изменился. Обновите список и повторите выбор."));
         var exists = fresh.Keys.Any(k => k.Blob == identity.Blob);
         if (!manager.IsOpen || pendingSystemLock) return;

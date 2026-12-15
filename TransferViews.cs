@@ -121,6 +121,20 @@ internal sealed partial class StudioWindow
         var historyRow = SettingRow(historyLabel, history);
         var scope = new StackPanel { Spacing = 12, IsVisible = only == null, Children = {
             SettingRow(selectionLabel, some), all, options } };
+        var total = Label("", 14);
+        scope.Children.Add(total);
+        void CountExport()
+        {
+            if (only != null || !manager.IsOpen) return;
+            Guid[]? ids = some.IsChecked == true ? choices.Children.OfType<CheckBox>()
+                .Where(c => c.IsChecked == true).Select(c => (Guid)c.Tag!).ToArray() : null;
+            int count = ids is { Length: 0 } ? 0 : manager.ExportCount(ids, related.IsChecked == true);
+            total.Text = string.Format(Ui.Text("Всего записей для экспорта: {0}"), count);
+        }
+        foreach (var c in choices.Children.OfType<CheckBox>()) c.IsCheckedChanged += (_, _) => CountExport();
+        some.IsCheckedChanged += (_, _) => CountExport();
+        related.IsCheckedChanged += (_, _) => CountExport();
+        CountExport();
         var description = Label("", 14);
         var warning = Label(Ui.Text("Без защиты пароли, заметки и приватные ключи будут доступны всем, кто получит файл."), 14);
         Paint(warning, TextBlock.ForegroundProperty, "DangerInk");
@@ -223,27 +237,48 @@ internal sealed partial class StudioWindow
             bool overwrite = replace.IsChecked == true;
             VaultArchive? archive = null;
             TransferFormat format = default;
-            void Read(string? password) => (format, archive) = manager.ReadTransfer(source, password);
-            var header = SecretManager.TransferHeader(source);
-            if (header == "sops")
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            void Stop(object? sender, EventArgs e) => cancel.Cancel();
+            dialog.Closed += Stop;
+            try
             {
-                format = TransferFormat.Sops;
-                archive = await manager.ReadSopsTransfer(source);
+                var header = await Task.Run(() => SecretManager.TransferHeader(source), cancel.Token);
+                if (pendingSystemLock || !dialog.IsVisible) return null;
+                bool recovery = header == "studio" && new FileInfo(source).Length > ImportSafety.StudioLimit;
+                if (recovery && !await ConfirmDiscard(dialog, Ui.Text("Большая резервная копия. Продолжить восстановление только из доверенного файла?"),
+                    Ui.Text("Импорт хранилища"))) return null;
+                async Task Read(string? password)
+                {
+                    var token = cancel.Token;
+                    (format, archive) = await Task.Run(() => manager.ReadTransfer(source, password, token, recovery), token);
+                    token.ThrowIfCancellationRequested();
+                }
+                if (header == "sops")
+                {
+                    format = TransferFormat.Sops;
+                    archive = await manager.ReadSopsTransfer(source, cancel.Token);
+                }
+                else if (header == "plain") await Read(null);
+                else if (!await ConfirmCredentialAsync(Ui.Text("Импорт хранилища"), Ui.Text("Пароль файла экспорта"),
+                    Ui.Text("Просмотреть"), MasterInput(), Read, files[0].Name, owner: dialog)) return null;
+                if (archive == null || pendingSystemLock || !dialog.IsVisible) return null;
+                var result = await manager.PlanImportAsync(archive, overwrite, cancel.Token);
+                cancel.Token.ThrowIfCancellationRequested();
+                if (pendingSystemLock || !dialog.IsVisible || !manager.IsOpen) return null;
+                dialog.Closed -= Stop;
+                cancel.CancelAfter(Timeout.Infinite);
+                var choice = await ConfirmImport(dialog, format, archive, result, overwrite);
+                if (choice == null || pendingSystemLock || !manager.IsOpen) return null;
+                manager.ApplyImport(result, choice.Value);
+                ResetNavigation();
+                return string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped);
             }
-            else if (header == "plain") Read(null);
-            else if (!await ConfirmCredential(Ui.Text("Импорт хранилища"), Ui.Text("Пароль файла экспорта"),
-                Ui.Text("Просмотреть"), MasterInput(), Read, files[0].Name, owner: dialog)) return null;
-            if (archive == null || pendingSystemLock || !dialog.IsVisible) return null;
-            var counts = manager.Import(archive, overwrite, preview: true);
-            if (!await ConfirmImport(dialog, format, archive, counts, overwrite) || pendingSystemLock || !manager.IsOpen) return null;
-            var result = manager.Import(archive, overwrite);
-            ResetNavigation();
-            return string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped);
+            finally { dialog.Closed -= Stop; cancel.Cancel(); }
         });
     }
 
-    private async Task<bool> ConfirmImport(Window owner, TransferFormat format, VaultArchive archive,
-        (int Imported, int Skipped) counts, bool replace)
+    private async Task<bool?> ConfirmImport(Window owner, TransferFormat format, VaultArchive archive,
+        SecretManager.ImportPlan counts, bool replace)
     {
         var dialog = PinWindow(Ui.Text("Предпросмотр импорта"));
         dialog.Width = 510;
@@ -253,6 +288,12 @@ internal sealed partial class StudioWindow
             archive.Secrets.Length, archive.Projects.Length, archive.Secrets.Sum(e => e.History.Length))));
         panel.Children.Add(Label(string.Format(Ui.Text("Будет добавлено: {0}. Пропущено совпадений: {1}."),
             counts.Imported, counts.Skipped)));
+        var bindings = new CheckBox { Content = Ui.Text("Восстановить привязки и связи совпавших записей") };
+        if (counts.Changes.Length > 0)
+        {
+            panel.Children.Add(bindings);
+            panel.Children.Add(new ScrollViewer { MaxHeight = 140, Content = Label(string.Join("\n", counts.Changes), 13) });
+        }
         if (format == TransferFormat.KeePass)
             panel.Children.Add(Label(Ui.Text("Корзина, история, вложения и сторонние дополнительные поля KeePass не переносятся."), 14));
         if (format == TransferFormat.Env)
@@ -275,7 +316,7 @@ internal sealed partial class StudioWindow
         dialog.Content = panel;
         var previous = pinDialog;
         pinDialog = dialog;
-        try { return await dialog.ShowDialog<bool>(owner); }
+        try { return await dialog.ShowDialog<bool>(owner) ? bindings.IsChecked == true : null; }
         finally { pinDialog = previous; }
     }
 }

@@ -106,8 +106,35 @@ internal sealed class SecretDocument
             throw new IOException(Ui.Text("Файл изменился. Откройте его заново."));
     }
 
+    internal static void RestrictEnvironment(ProcessStartInfo start)
+    {
+        foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("SOPS_", StringComparison.OrdinalIgnoreCase)
+            || k.StartsWith("VAULT_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("BAO_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(name);
+        start.Environment["SOPS_HC_VAULT_ALLOWLIST"] = "none";
+    }
+
     internal static async Task<string> Run(string[] args, Library library, string? input = null)
     {
+        if (args[0] is "decrypt" or "set")
+        {
+            int index = Array.IndexOf(args, "--input-type");
+            var file = index < 0 ? args[args[0] == "set" ? ^2 : ^1] : null;
+            var type = index < 0 ? Configuration.FileFormat(file!) : args[index+1] switch
+            {
+                "dotenv" => ".env", "ini" => "INI", "json" => "JSON", "yaml" => "YAML",
+                _ => throw VaultArchive.Invalid()
+            };
+            var source = file == null ? input! : await File.ReadAllTextAsync(file);
+            await Task.Run(() => Configuration.CheckLocalAge(source, type));
+            if (file != null && args[0] == "decrypt")
+            {
+                // Use exactly the inspected bytes, even if the original path is replaced.
+                input = source;
+                args = [.. args[..^1], "--input-type", type switch { "JSON" => "json", ".env" => "dotenv", "INI" => "ini", _ => "yaml" }];
+            }
+        }
+        else if (args[0] != "encrypt") throw VaultArchive.Invalid();
         var exe = OperatingSystem.IsWindows() ? "sops.exe" : "sops";
         var adjacent = Path.Combine(AppContext.BaseDirectory, exe);
         var executable = adjacent;
@@ -115,20 +142,14 @@ internal sealed class SecretDocument
             executable = File.Exists("/usr/bin/sops") ? "/usr/bin/sops" : "/usr/local/bin/sops";
         if (!File.Exists(executable)) throw new FileNotFoundException(Ui.Text(OperatingSystem.IsMacOS() ? "Установите SOPS в Contents/MacOS приложения." : "Установите официальный SOPS рядом со Studio или в системный каталог Linux."));
         // Only release binaries whose contents were verified may receive age keys.
-        using var binary = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var digest = Convert.ToHexString(await SHA256.HashDataAsync(binary));
-        var trusted = OperatingSystem.IsMacOS()
-            ? digest is "284EDC64ACF91CA249F227FFA2B444632656E4E1AC02BAA26BED7051A7D51CE5" or "767C0DCB42E052FD6F2AC17D4473ECA6F5FC4910E2B70127F1308D86C606C022"
-            : OperatingSystem.IsWindows()
-            ? digest is "5E777B1854AB2A6271D8F66375970E1FE3EEA838251C309DE151D16A2BDF13A2" or "BFC95CE0426E78A9DD13A8EF32DB61B0587F45660530CB00ADCDD374BA84FD9E"
-            : digest is "14E2E1BA3BEF31E74B70CF0B674F6443C80F6C5F3DF15D05FFC57C34851B4998" or "F66DE6F528DCA946E910D74FA36A62A7714C11D0DB16BD3C9BD8ACF73B66704B";
-        if (!trusted) throw new InvalidDataException(Ui.Text("Требуется официальный бинарный файл SOPS 3.12.2."));
+        using var binary = SecurityTools.Verify(executable);
         var start = new ProcessStartInfo(executable)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new System.Text.UTF8Encoding(false), StandardOutputEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false, CreateNoWindow = true
         };
+        RestrictEnvironment(start);
         foreach (var arg in args) start.ArgumentList.Add(arg);
         if (library.Identities.Length > 0) start.Environment["SOPS_AGE_KEY"] = string.Join("\n", library.Identities);
         using var process = Process.Start(start) ?? throw new IOException(Ui.Text("Не удалось запустить SOPS."));

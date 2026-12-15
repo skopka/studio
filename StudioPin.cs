@@ -4,17 +4,25 @@ namespace Skopka.Studio;
 
 internal sealed class StudioPin(string path)
 {
+    private byte[]? knownSalt;
+    private int? knownDigits;
     public bool Exists => File.Exists(path);
 
     public PinVerifier? Read()
     {
         if (!Exists) return null;
         var data = File.ReadAllBytes(path);
+        if (OperatingSystem.IsWindows() && data.Length > 50 && data.AsSpan().StartsWith("SPIN1"u8))
+        {
+            try { data = ProtectedData.Unprotect(data[5..], null, DataProtectionScope.CurrentUser); }
+            catch (CryptographicException ex) { throw new InvalidDataException(Ui.Text("Повреждена настройка PIN Studio."), ex); }
+        }
         if (data.Length == 48) return new PinVerifier(data[..16], data[16..]);
         bool legacy = data.Length == 50 && data[48] is 4 or 6;
         if ((!legacy && data.Length != 49) || data[^1] > 1)
             throw new InvalidDataException(Ui.Text("Повреждена настройка PIN Studio."));
-        return new PinVerifier(data[..16], data[16..48]) { Hello = data[^1] == 1 };
+        return new PinVerifier(data[..16], data[16..48]) { Hello = data[^1] == 1,
+            Digits = legacy ? data[48] : data.AsSpan(0, 16).SequenceEqual(knownSalt) ? knownDigits : null };
     }
 
     public void Create(string pin, bool hello)
@@ -60,20 +68,16 @@ internal sealed class StudioPin(string path)
         var salt = existingSalt ?? RandomNumberGenerator.GetBytes(16);
         var hash = Derive(pin, salt);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = path + "." + Guid.NewGuid().ToString("N");
+        byte[] raw = [..salt, ..hash, (byte)(hello ? 1 : 0)];
         try
         {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var file = new FileStream(temp, options))
-            {
-                file.Write(salt); file.Write(hash);
-                file.WriteByte((byte)(hello ? 1 : 0));
-                file.Flush(true);
-            }
-            File.Move(temp, path, replace);
+            byte[] data = OperatingSystem.IsWindows()
+                ? [.."SPIN1"u8, ..ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser)] : raw;
+            AtomicFile.Write(path, data, replace);
+            knownSalt = salt;
+            knownDigits = pin.Length;
         }
-        finally { CryptographicOperations.ZeroMemory(hash); File.Delete(temp); }
+        finally { CryptographicOperations.ZeroMemory(raw); CryptographicOperations.ZeroMemory(hash); }
     }
 
     public static byte[] Derive(string pin, byte[] salt) =>

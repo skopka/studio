@@ -604,7 +604,7 @@ internal sealed partial class StudioWindow
     private async Task CopyText(string text)
     {
         var clipboard = Clipboard ?? throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
-        await clipboard.SetTextAsync(text);
+        await secureClipboard.Copy(clipboard, text);
         status.Text = Ui.Text("Значение скопировано.");
     }
 

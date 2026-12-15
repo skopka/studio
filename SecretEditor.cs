@@ -76,7 +76,7 @@ internal sealed partial class StudioWindow
             try
             {
                 var clipboard = dialog.Clipboard ?? throw new InvalidOperationException();
-                await clipboard.SetTextAsync(preview.Text);
+                await secureClipboard.Copy(clipboard, preview.Text);
                 notice.Text = Ui.Text("Значение скопировано.");
             }
             catch (Exception) { notice.Text = Ui.Text("Системный буфер обмена недоступен."); }

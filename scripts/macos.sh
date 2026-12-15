@@ -8,12 +8,12 @@ case "$target" in
   arm64)
     arch=arm64
     rid=osx-arm64
-    sops_hash=284edc64acf91ca249f227ffa2b444632656e4e1ac02baa26bed7051a7d51ce5
+    sops_hash=b97c0d434aab577dc40310e8d22ff9e45eef4c80638ab978daae9b4681c59286
     age_hash=4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876 ;;
   x86_64)
     arch=amd64
     rid=osx-x64
-    sops_hash=767c0dcb42e052fd6f2ac17d4473eca6f5fc4910e2b70127f1308d86c606c022
+    sops_hash=42162d5cef10b74fcf80a045a70e658d7ce6e63d6ea1be6f347e44015714468d
     age_hash=1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade ;;
   *) exit 1 ;;
 esac
@@ -29,7 +29,7 @@ fetch() {
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$1" -o "$2"
   [[ "$(shasum -a 256 "$2" | cut -d ' ' -f1)" == "$3" ]] || { echo "SHA-256 mismatch: $2"; exit 1; }
 }
-fetch "https://github.com/getsops/sops/releases/download/v3.12.2/sops-v3.12.2.darwin.$arch" "$work/tools/sops" "$sops_hash"
+fetch "https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.darwin.$arch" "$work/tools/sops" "$sops_hash"
 fetch "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-$arch.tar.gz" "$work/age.tar.gz" "$age_hash"
 tar -xzf "$work/age.tar.gz" -C "$work"
 for tool in age age-keygen age-plugin-batchpass; do
@@ -48,6 +48,7 @@ fi
 dotnet publish Skopka.Studio.csproj -c Release -r "$rid" --self-contained true -p:Version="$version" -p:DebugType=None -o "$bin"
 test -f "$bin/libstudio-mac.dylib"
 cp "$work/tools/"* "$bin/"
+python3 scripts/verify-package.py "$bin" "$rid"
 cp "$work/age/LICENSE" "$resources/age-LICENSE.txt"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 cp docs/distribution.md LICENSE "$resources/"
@@ -93,6 +94,8 @@ name="Skopka-Studio-$rid"
 ditto -c -k --keepParent "$app" "$dist/$name-Portable.zip"
 hdiutil create -ov -format UDZO -volname "Skopka Studio" -srcfolder "$app" "$PWD/bin/Skopka-Studio-$rid.dmg"
 
+(cd bin && shasum -a 256 "$name.dmg" > "$name.dmg.sha256" && shasum -a 256 -c "$name.dmg.sha256")
+
 # Sign the installed variant after adding its marker. Keep it out of the portable archive.
 cp scripts/package-version.txt "$resources/runtime/studio.install"
 ln -s ../Resources/runtime/studio.install "$bin/studio.install"
@@ -100,4 +103,4 @@ codesign --force --sign - "$app"
 codesign --verify "$app"
 pkgbuild --component "$app" --install-location /Applications --identifier ru.skopka.studio --version "${version/-beta./.}" "$dist/$name.pkg"
 cd "$dist"
-for file in "$name.pkg" "$name-Portable.zip"; do shasum -a 256 "$file" > "$file.sha256"; done
+for file in "$name.pkg" "$name-Portable.zip"; do shasum -a 256 "$file" > "$file.sha256"; shasum -a 256 -c "$file.sha256"; done

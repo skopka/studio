@@ -112,15 +112,10 @@ internal sealed partial class SecretManager
         // A hidden picker cannot remove an existing key assignment.
         if (sameOwner && IsOpen && key == Guid.Empty && before.SelectedProject != null && before.SelectedProject != project)
             key = oldKey;
-        store.Write(next);
-        if (!IsOpen || (oldKey == key && (sameOwner || key == Guid.Empty))) return;
-        try
-        {
-            var library = Session.Library;
-            if (previous != null) library.FileKeys.Remove(previous.Id);
-            if (key != Guid.Empty) library.FileKeys[link.Id] = key;
-            Session.Save(library);
-        }
-        catch { store.Write(before); throw; }
+        if (!IsOpen || (oldKey == key && (sameOwner || key == Guid.Empty))) { store.Write(next); return; }
+        var library = Session.Library;
+        if (previous != null) library.FileKeys.Remove(previous.Id);
+        if (key != Guid.Empty) library.FileKeys[link.Id] = key;
+        Session.Save(library, next);
     }
 }

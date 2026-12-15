@@ -31,6 +31,14 @@ internal sealed record ProjectCatalog(PublicProject[] Projects, string[] Files, 
 internal sealed partial class ProjectStore
 {
     private readonly string path;
+    private byte[]? snapshot;
+
+    private void CheckCatalog()
+    {
+        if (File.Exists(path) != (snapshot != null) ||
+            snapshot != null && !snapshot.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+            throw new IOException(Ui.Text("Состояние хранилища изменилось."));
+    }
     public ProjectCatalog Catalog { get; private set; } = new([], [], null);
     public StudioProject[] Projects => Catalog.Projects.Select(p => p.ToProject()).ToArray();
 
@@ -39,8 +47,14 @@ internal sealed partial class ProjectStore
         path = Path.Combine(Path.GetDirectoryName(vaultPath)!, "projects.json");
         try
         {
+            if (File.Exists(path + ".pending"))
+            {
+                using var lease = StudioLock.Acquire(vaultPath + ".lock");
+                RecoverCatalog(vaultPath);
+            }
             if (!File.Exists(path)) return;
-            var saved = JsonSerializer.Deserialize<ProjectCatalog>(File.ReadAllBytes(path));
+            snapshot = File.ReadAllBytes(path);
+            var saved = JsonSerializer.Deserialize<ProjectCatalog>(snapshot);
             if (saved == null || !saved.IsValid()) throw new JsonException();
             Catalog = Normalize(saved);
         }
@@ -50,13 +64,79 @@ internal sealed partial class ProjectStore
         }
     }
 
-    public void Write(ProjectCatalog next)
+    private sealed record Journal(string Before, string After, byte[]? Previous, byte[] Proposed);
+    private static string Digest(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+
+    private void RecoverCatalog(string vaultPath)
+    {
+        var pending = path + ".pending";
+        var journal = JsonSerializer.Deserialize<Journal>(File.ReadAllBytes(pending)) ?? throw new JsonException();
+        string actual = Digest(File.ReadAllBytes(vaultPath));
+        if (actual != journal.Before && actual != journal.After) throw new IOException(Ui.Text("Состояние хранилища изменилось."));
+        var expected = actual == journal.Before ? journal.Previous : journal.Proposed;
+        var current = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        bool Same(byte[]? a, byte[]? b) => (a == null) == (b == null) && a.AsSpan().SequenceEqual(b);
+        if (!Same(current, expected))
+        {
+            if (!Same(current, journal.Previous) && !Same(current, journal.Proposed))
+                throw new IOException(Ui.Text("Состояние хранилища изменилось."));
+            if (expected == null) File.Delete(path);
+            else
+            {
+                if (JsonSerializer.Deserialize<ProjectCatalog>(expected)?.IsValid() != true) throw new JsonException();
+                AtomicFile.Write(path, expected);
+            }
+        }
+        File.Delete(pending);
+    }
+
+    internal void Commit(string vaultPath, byte[] before, byte[] after, ProjectCatalog next, Action writeVault)
+    {
+        var pending = path + ".pending";
+        CheckCatalog();
+        var previous = snapshot;
+        next = Prepare(next);
+        var proposed = Encode(next);
+        if (previous.AsSpan().SequenceEqual(proposed)) { writeVault(); return; }
+        var record = new Journal(Digest(before), Digest(after), previous, proposed);
+        AtomicFile.Write(pending, JsonSerializer.SerializeToUtf8Bytes(record), false);
+        try
+        {
+            AtomicFile.Write(path, proposed, previous != null, CheckCatalog);
+            writeVault();
+            snapshot = proposed;
+            Catalog = next;
+        }
+        catch
+        {
+            RecoverCatalog(vaultPath);
+            throw;
+        }
+        File.Delete(pending);
+    }
+
+    private static byte[] Encode(ProjectCatalog next) =>
+        JsonSerializer.SerializeToUtf8Bytes(next, new JsonSerializerOptions { WriteIndented = true });
+
+    internal static ProjectCatalog Prepare(ProjectCatalog next)
     {
         next = Normalize(next);
         if (next.SelectedProject != Guid.Empty && !next.Projects.Any(p => p.Id == next.SelectedProject)) next = next with { SelectedProject = null };
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(next, new JsonSerializerOptions { WriteIndented = true });
+        return next;
+    }
+
+    public void Write(ProjectCatalog next)
+    {
+        if (File.Exists(path + ".pending")) throw new IOException(Ui.Text("Состояние хранилища изменилось."));
+        next = Prepare(next);
+        var bytes = Encode(next);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        AtomicFile.Write(path, bytes);
+        if (!File.Exists(path) || !bytes.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+        {
+            CheckCatalog();
+            AtomicFile.Write(path, bytes, snapshot != null, CheckCatalog);
+        }
+        snapshot = bytes;
         Catalog = next;
     }
 
@@ -98,19 +178,47 @@ internal sealed partial class ProjectStore
 
 internal static class AtomicFile
 {
-    public static void Write(string path, byte[] data, bool overwrite = true)
+    internal static FileStream CreatePrivate(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                Share = FileShare.None, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite });
+        using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var acl = new System.Security.AccessControl.FileSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user.User!,
+            System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        return new FileInfo(path).Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.Write,
+            FileShare.None, 4096, FileOptions.None, acl);
+    }
+
+    public static void Write(string path, byte[] data, bool overwrite = true, Action? check = null)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N");
         try
         {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var stream = new FileStream(temp, options))
+            using (var stream = CreatePrivate(temp))
             {
                 stream.Write(data);
                 stream.Flush(true);
             }
-            File.Move(temp, path, overwrite);
+            if (overwrite && OperatingSystem.IsWindows() && File.Exists(path))
+            {
+                if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException(Ui.Text("Нельзя заменять ссылку."));
+                const System.Security.AccessControl.AccessControlSections access = System.Security.AccessControl.AccessControlSections.Access;
+                var original = new FileInfo(path).GetAccessControl(access).GetSecurityDescriptorSddlForm(access);
+                var acl = new System.Security.AccessControl.FileSecurity();
+                acl.SetSecurityDescriptorSddlForm(original, access);
+                var staged = new FileInfo(temp);
+                if (staged.GetAccessControl(access).GetSecurityDescriptorSddlForm(access) != original)
+                    staged.SetAccessControl(acl);
+                if (staged.GetAccessControl(access).GetSecurityDescriptorSddlForm(access) != original)
+                    throw new UnauthorizedAccessException(Ui.Text("Не удалось сохранить права доступа к файлу."));
+                check?.Invoke();
+                File.Move(temp, path, true);
+            }
+            else { check?.Invoke(); File.Move(temp, path, overwrite); }
         }
         finally { File.Delete(temp); }
     }

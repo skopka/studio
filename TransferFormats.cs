@@ -306,19 +306,26 @@ internal sealed partial class SecretManager
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    internal (TransferFormat Format, VaultArchive Archive) ReadTransfer(string path, string? password)
+    internal (TransferFormat Format, VaultArchive Archive) ReadTransfer(string path, string? password, CancellationToken token = default, bool recovery = false)
     {
+        token.ThrowIfCancellationRequested();
         var header = TransferHeader(path);
-        if (header == "studio") return (TransferFormat.Studio, Vault.ReadExport(path, password ?? ""));
+        if (header == "studio") return (TransferFormat.Studio, Vault.ReadExport(path, password ?? "", recovery));
         if (header == "kdbx")
-            return (TransferFormat.KeePass, PortableArchive(TransferFormats.ReadKeePass(path, password)));
+            return (TransferFormat.KeePass, PortableArchive(ImportSafety.ReadDatabase(path, password, token)));
         using var input = File.OpenRead(path);
         if (input.Length > TransferZip.Limit + 65536) throw new InvalidDataException(Ui.Text("Размер файла превышает 16 МБ."));
         byte[] bytes = new byte[(int)input.Length];
         try
         {
             input.ReadExactly(bytes);
-            if (bytes.AsSpan().StartsWith("PK"u8)) bytes = TransferZip.Unpack(bytes, password ?? "");
+            if (bytes.AsSpan().StartsWith("PK"u8))
+            {
+                var zipped = bytes;
+                bytes = TransferZip.Unpack(zipped, password ?? "");
+                CryptographicOperations.ZeroMemory(zipped);
+            }
+            token.ThrowIfCancellationRequested();
             var (format, entries) = TransferFormats.Decode(bytes);
             return (format, PortableArchive(entries));
         }

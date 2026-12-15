@@ -11,7 +11,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
     private PinVerifier? screenPin;
     private long retryAt;
     public bool HasPin => studioPin.Exists;
-    private int shortPinMisses;
+    internal int? PinDigits => screenPin?.Digits;
     public bool HelloEnabled => studioPin.Read()?.Hello == true;
     // Display state only. Unlocking still requires the live vault or its master password.
     public bool? KnownSecretPinSetting { get; private set; }
@@ -183,27 +183,24 @@ internal sealed partial class SecretManager(string path) : IDisposable
             throw new InvalidOperationException(Ui.Text("Проверьте список файлов проекта."));
         foreach (var link in before.Attachments.Where(a => affected.Contains(a.Path)))
             library.FileKeys.Remove(link.Id);
+        ProjectCatalog? next = null;
         if (affected.Count != 0)
         {
-            store.Write(before with
+            next = before with
             {
                 Attachments = before.Attachments.Select(a => affected.Contains(a.Path) ? a with { Sops = false } : a).ToArray(),
                 Projects = !detach ? before.Projects : before.Projects.Select(p => p with
                     { Files = p.Files.Where(f => !affected.Contains(f)).ToArray() }).ToArray(),
                 Files = before.Files.Except(deleteFromDisk, ProjectStore.Paths).ToArray(),
                 Recent = before.Recent.Where(r => !deleteFromDisk.Contains(r.Path, ProjectStore.Paths)).ToArray()
-            });
+            };
         }
-        try
-        {
-            Session.Save(library with
+        Session.Save(library with
             {
                 Projects = library.Projects.Select(p => p with { Entries = p.Entries.Where(key => key != id).ToArray() }).ToArray(),
                 Secrets = library.Secrets.Where(e => e.Title.Id != id).ToArray(),
                 Links = library.Links.Where(link => !link.Includes(id)).ToArray()
-            });
-        }
-        catch { if (affected.Count != 0) store.Write(before); throw; }
+            }, next);
 
         // Never touch disk files until the vault and project catalog have both been saved.
         if (deleteFromDisk.Length == 0) return [];
@@ -221,7 +218,8 @@ internal sealed partial class SecretManager(string path) : IDisposable
     {
         if (ScreenLocked && session != null)
         {
-            session.Restore(password);
+            try { session.Restore(password); }
+            catch (IOException) { Lock(); throw; }
             FinishResume();
             CanConfigureSecrets = true;
             return;
@@ -273,7 +271,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
                     var local = studioPin.Read();
                     pinEnabled = Matches(bound, local);
                     if (pinEnabled && local != null && bound.Hello != local.Hello)
-                        opened.Save(opened.Library with { Pin = local });
+                        opened.Save(opened.Library with { Pin = local with { Digits = bound.Digits ?? local.Digits } });
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
             }
@@ -379,9 +377,8 @@ internal sealed partial class SecretManager(string path) : IDisposable
         }
         if (pin == null) return;
         CanConfigureSecrets = false;
-        screenPin = pin with { Hello = pin.Hello && (bound == null || bound.Hello) };
+        screenPin = pin with { Digits = bound?.Digits ?? pin.Digits, Hello = pin.Hello && (bound == null || bound.Hello) };
         ScreenLocked = true;
-        shortPinMisses = 0;
         AttemptsLeft = 5;
     }
 
@@ -393,9 +390,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
             if (Environment.TickCount64 < retryAt) return false;
             AttemptsLeft = 5;
         }
-        // A four-digit mismatch can still be the prefix of a valid six-digit PIN.
-        // Bound these probes across dialog cancellations without spending a six-digit attempt.
-        if (pin.Length is not (4 or 6) || !pin.All(char.IsAsciiDigit) || (pin.Length == 4 && shortPinMisses >= 5))
+        if (pin.Length is not (4 or 6) || !pin.All(char.IsAsciiDigit) || (pin.Length == 4 && verifier.Digits == 6))
             return false;
         var candidate = StudioPin.Derive(pin, verifier.Salt);
         try
@@ -405,7 +400,6 @@ internal sealed partial class SecretManager(string path) : IDisposable
                 FinishResume();
                 return true;
             }
-            if (pin.Length == 4) { shortPinMisses++; return false; }
             if (--AttemptsLeft == 0)
             {
                 if (Exists) Lock();

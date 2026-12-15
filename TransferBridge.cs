@@ -36,18 +36,26 @@ internal static partial class TransferFormats
                     e.Strings["Studio." + key] = new Kp.EntryString { Value = r[key], Protected = true };
             group.AddEntry(e);
         }
-        db.SaveAs(path);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".kdbx";
+        try
+        {
+            db.SaveAs(temp);
+            ImportSafety.Check(new FileInfo(temp).Length, ImportSafety.KeePassLimit);
+            File.Move(temp, path, false);
+        }
+        finally { File.Delete(temp); }
     }
 
-    internal static ProjectSecret[] ReadKeePass(string path, string? password)
+    internal static ProjectSecret[] ReadKeePass(string path, string? password, CancellationToken token)
     {
         try
         {
             if (password == null) throw VaultArchive.Invalid();
-            using var db = Kp.KdbxDatabase.Open(path, password, null);
+            using var db = Kp.KdbxDatabase.OpenWithPassword(path, password, null, token);
             var results = new List<ProjectSecret>();
             void ReadGroup(Kp.Group group, string project, int depth)
             {
+                token.ThrowIfCancellationRequested();
                 if (depth > 64) throw VaultArchive.Invalid();
                 if (group.Uuid == db.Metadata.RecycleBinUuid) return;
                 foreach (var e in group.Entries)
@@ -199,28 +207,43 @@ internal sealed partial class SecretManager
         finally { CryptographicOperations.ZeroMemory(data); }
     }
 
-    internal async Task<VaultArchive> ReadSopsTransfer(string path)
+    private static (string Text, HashSet<string> Recipients) InspectTransfer(string path)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length > TransferZip.Limit) throw VaultArchive.Invalid();
         using var reader = new StreamReader(stream);
         var text = reader.ReadToEnd();
+        if (text.TrimStart().StartsWith('{'))
+        {
+            using var json = JsonDocument.Parse(text);
+            var keys = json.RootElement.GetProperty("sops").GetProperty("age").EnumerateArray();
+            return (text, keys.Select(k => k.GetProperty("recipient").GetString() ?? "").ToHashSet());
+        }
+        Configuration.CheckLocalAge(text, "YAML");
         var yaml = new YamlDotNet.RepresentationModel.YamlStream();
         yaml.Load(new StringReader(text));
         if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode["sops"] is not YamlDotNet.RepresentationModel.YamlMappingNode meta ||
             meta.Children.Any(kv => kv.Key.ToString() is ("kms" or "gcp_kms" or "azure_kv" or "hc_vault" or "pgp" or "key_groups")
                 && kv.Value is not YamlDotNet.RepresentationModel.YamlSequenceNode { Children.Count: 0 }) ||
             meta["age"] is not YamlDotNet.RepresentationModel.YamlSequenceNode list) throw VaultArchive.Invalid();
-        var recipients = list.Children.Select(n => n["recipient"].ToString()).ToHashSet();
+        return (text, list.Children.Select(n => n["recipient"].ToString()).ToHashSet());
+    }
+
+    internal async Task<VaultArchive> ReadSopsTransfer(string path, CancellationToken token = default)
+    {
+        var (text, recipients) = await Task.Run(() => InspectTransfer(path), token);
+        token.ThrowIfCancellationRequested();
         foreach (var key in AgeKeys)
         {
+            token.ThrowIfCancellationRequested();
             var known = Details(key.Id).PublicKey;
             if (known.Length > 0 && !recipients.Contains(known)) continue;
             if (!recipients.Contains(await Recipient(key.Id))) continue;
             var json = await SecretDocument.Run(["decrypt", "--input-type", text.TrimStart().StartsWith('{') ? "json" : "yaml",
                 "--output-type", "json"], SelectedKeys(key.Id), text);
             if (!IsOpen) throw VaultArchive.Invalid();
-            var entries = TransferFormats.ReadSops(json);
+            var entries = await Task.Run(() => TransferFormats.ReadSops(json), token);
+            token.ThrowIfCancellationRequested();
             if (entries.Length is 0 or > 50000) throw VaultArchive.Invalid();
             return PortableArchive(entries);
         }

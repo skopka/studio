@@ -5,6 +5,32 @@ using System.Text.Json;
 using Skopka.Studio;
 using Avalonia;
 
+if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
+
+foreach (var (syntax, sample, expected) in new[]
+{
+    ("JSON", """{"n":"1","flag":false,"id":-1.2e+3,"secret":"ENC[AES256_GCM,data:x]"}""",
+        "Key String Key Literal Key Number Key Encrypted"),
+    ("JSON5", "{ /* block\ncomment */ name:'a\\'//b', port:0xff, x:null } // end",
+        "Comment Comment Key String Key Number Key Literal Comment"),
+    ("YAML", "service:\n  url: https://example.org/#id # note\n  token: ENC[AES256_GCM,data:x]\n  desc: |\n    a: b\n  ok: true",
+        "Key Key String Comment Key Encrypted Key Literal String Key Literal"),
+    (".env", "export A='value#1' # text\r\nPORT=80\r\nB=ENC[AES256_GCM,data:y]", "Literal Key String Comment Key Number Key Encrypted"),
+    ("INI", "[main]\nname=\"a;b\";note\non=false", "Key Key String Comment Key Literal"),
+    ("JSON", "{\"bad\":\"unfinished", "Key String")
+})
+{
+    var spans = ConfigurationSyntax.Scan(sample, syntax);
+    if (string.Join(" ", spans.Select(t => t.Ink)) != expected) throw new Exception("Syntax " + syntax);
+    int end = 0;
+    foreach (var t in spans)
+    {
+        if (t.Start < end || t.Length <= 0 || t.Start + t.Length > sample.Length) throw new Exception("Syntax span");
+        end = t.Start + t.Length;
+    }
+}
+Console.WriteLine("PASS: syntax highlighting JSON, JSON5, YAML, dotenv, INI and SOPS");
+
 foreach (var (status, tag, expected) in new[] {
     (200, "v99.10.0", "Доступна версия 99.10.0."),
     (200, StudioUpdates.Current.ToString(3), "Более новых версий нет."),
@@ -70,6 +96,13 @@ if (args is ["--windows-tpm"] && OperatingSystem.IsWindows())
     if (!await Task.Run(SessionKey.HardwareAvailable))
         throw new Exception("Windows TPM round trip failed");
     Console.WriteLine("PASS: Windows platform provider, temporary RSA key and OAEP-SHA256 round trip");
+    return;
+}
+
+if (args is ["--isolated-x11"] && OperatingSystem.IsLinux() &&
+    Environment.GetEnvironmentVariable("STUDIO_TEST_XVFB") == "1")
+{
+    Environment.ExitCode = ClipboardCheck.Run();
     return;
 }
 
@@ -210,6 +243,7 @@ Console.WriteLine("PASS: JSON5 syntax, source position, leading and trailing com
 var root = Directory.CreateTempSubdirectory("skopka-test-").FullName;
 try
 {
+    SecurityTests.Check(root);
     void ExpectBusy()
     {
         try { using var duplicate = StudioLock.Start(root); throw new Exception("Duplicate startup allowed"); }
@@ -323,6 +357,11 @@ try
     // Older Studio versions wrote only the salt and hash.
     var pinPath = Path.Combine(root, "studio-pin.bin");
     var record = File.ReadAllBytes(pinPath);
+    if (OperatingSystem.IsWindows())
+    {
+        if (!record.AsSpan().StartsWith("SPIN1"u8)) throw new Exception("Unprotected PIN verifier");
+        record = ProtectedData.Unprotect(record[5..], null, DataProtectionScope.CurrentUser);
+    }
     if (record.Length != 49) throw new Exception("PIN profile contains unexpected metadata");
     File.WriteAllBytes(pinPath, [..record[..48], 6, 1]);
     if (!manager.HelloEnabled) throw new Exception("Legacy Hello flag unreadable");
@@ -440,6 +479,10 @@ try
     foreach (var algorithm in SecretGenerator.Algorithms)
     {
         var generated = SecretGenerator.Ssh(algorithm);
+        var packet = LocalAgent.IdentityPacket(generated.Private);
+        if (packet[4] != 17 || System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(packet) != packet.Length - 4)
+            throw new Exception("Invalid agent request");
+        CryptographicOperations.ZeroMemory(packet);
         var temporary = Path.Combine(root, "test-ssh-" + algorithm.Replace(" ", ""));
         if (OperatingSystem.IsWindows())
         {
@@ -1072,6 +1115,12 @@ static async Task CheckAgent(string folder)
             if (!File.Exists(endpoint)) throw new Exception("Disposable ssh-agent unavailable");
             Environment.SetEnvironmentVariable("SSH_AUTH_SOCK", endpoint);
             var active = await provider.List(new AgentSelection());
+            if (OperatingSystem.IsLinux() && !active.CanAdd)
+            {
+                if (active.Provider != AgentMode.Custom || active.Endpoint != endpoint) throw new Exception("Unverified peer");
+                Console.WriteLine("PASS: OpenSSH without readable /proc executable is read-only");
+                return;
+            }
             if (!active.CanAdd || active.Provider != AgentMode.OpenSsh || active.Keys.Length != 0 ||
                 active.Endpoint != endpoint) throw new Exception("Local OpenSSH detection failed");
             await provider.Add(active, key.Private);

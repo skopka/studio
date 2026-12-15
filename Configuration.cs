@@ -200,6 +200,47 @@ internal sealed partial class Configuration
             throw new InvalidDataException(Ui.Text("Путь к ключу не поддерживается SOPS CLI."));
     }
 
+    internal static void CheckLocalAge(string source, string? syntax)
+    {
+        // Transfers can exceed the editable tree limit. Inspect just the metadata of strict JSON.
+        if (syntax == "JSON")
+        {
+            using var json = JsonDocument.Parse(source, new JsonDocumentOptions { MaxDepth = 129 });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                root.EnumerateObject().Count(p => p.Name.Equals("sops", StringComparison.OrdinalIgnoreCase)) != 1 ||
+                !root.TryGetProperty("sops", out var section)) throw VaultArchive.Invalid();
+            source = "{\"sops\":" + section.GetRawText() + "}";
+        }
+        var doc = new Configuration(source, syntax: syntax);
+        var meta = doc.metadata;
+        if (meta == null || doc.Root.Children.Any(n => n.Name.Equals("sops", StringComparison.OrdinalIgnoreCase)) ||
+            meta.Children.Select(n => n.Name).Distinct().Count() != meta.Children.Count) throw VaultArchive.Invalid();
+        bool found = false;
+        foreach (var node in meta.Children)
+        {
+            if (node.Name is "mac" or "lastmodified" or "version" or "mac_only_encrypted" or "unencrypted_regex"
+                or "encrypted_regex" or "unencrypted_suffix" or "encrypted_suffix" or "encrypted_comment_regex"
+                or "unencrypted_comment_regex" or "shamir_threshold" && node.Children.Count == 0) continue;
+            if (doc.Flat && System.Text.RegularExpressions.Regex.IsMatch(node.Name, @"\Aage__list_[0-9]+__map_(recipient|enc)\z"))
+            {
+                found |= node.Name.EndsWith("_recipient", StringComparison.Ordinal);
+                continue;
+            }
+            if (!doc.Flat && node.Name == "age" && node.Shape == '[' && node.Children.Count > 0 &&
+                node.Children.All(k => k.Children.Any(v => v.Name == "recipient") &&
+                    k.Children.All(v => v.Name is "recipient" or "enc" && v.Children.Count == 0)))
+            {
+                found = true;
+                continue;
+            }
+            if (!doc.Flat && node.Name is "kms" or "gcp_kms" or "azure_kv" or "hc_vault" or "pgp" or "key_groups"
+                && node.Shape == '[' && node.Children.Count == 0) continue;
+            throw new InvalidDataException(Ui.Text("Поддерживаются только локальные ключи age."));
+        }
+        if (!found) throw VaultArchive.Invalid();
+    }
+
     internal void RequireSingleRecipient(string recipient)
     {
         if (Flat && metadata != null && metadata.Children.Count(n => n.Name.EndsWith("__map_recipient")) == 1 &&

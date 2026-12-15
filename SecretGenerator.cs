@@ -201,18 +201,8 @@ internal static class SecretGenerator
         // Create with restricted permissions, never truncate an existing key or follow a destination symlink.
         FileStream Create()
         {
-            if (isPrivate && OperatingSystem.IsWindows())
-            {
-                using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
-                var acl = new System.Security.AccessControl.FileSecurity();
-                acl.SetAccessRuleProtection(true, false);
-                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user.User!,
-                    System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-                return new FileInfo(path).Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.Write,
-                    FileShare.None, 4096, FileOptions.None, acl);
-            }
+            if (isPrivate) return AtomicFile.CreatePrivate(path);
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (isPrivate && !OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             return new FileStream(path, options);
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
@@ -242,6 +232,8 @@ internal static class SecretGenerator
             start.Environment["AGE_PASSPHRASE"] = password;
         }
         else if (!File.Exists(path)) throw new InvalidDataException(Ui.Text("Не удалось создать ключ age. Проверьте установку age-keygen."));
+        using var executable = SecurityTools.Verify(path);
+        using var helper = password == null ? null : SecurityTools.Verify(Tool("age-plugin-batchpass"));
         using var process = Process.Start(start) ?? throw new IOException();
         start.Environment.Remove("AGE_PASSPHRASE");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -270,6 +262,7 @@ internal static class SecretGenerator
         };
         try
         {
+            using var executable = SecurityTools.Verify(local);
             return await GenerateAge(start);
         }
         catch (System.ComponentModel.Win32Exception)

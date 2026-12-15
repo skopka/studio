@@ -35,7 +35,7 @@ internal sealed partial class StudioWindow
         var tab = await EnsureTabs();
         RememberPage(tabId: tab.Id);
         if (tab.Protected && !manager.IsOpen) body.Children.Add(CreateTabBar(tab).Bar);
-        if (!OpenDraft(tab)) return;
+        if (!await OpenDraft(tab)) return;
         var host = body;
         body.Children.Clear();
         body.Margin = new Thickness(0);
@@ -683,7 +683,7 @@ internal sealed partial class StudioWindow
             if (!await FinishEdit()) return;
             if (Clipboard == null) throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
             var output = await Output();
-            if (!pendingSystemLock) await Clipboard.SetTextAsync(output);
+            if (!pendingSystemLock) await secureClipboard.Copy(Clipboard, output);
             status.Text = Ui.Text("Значение скопировано.");
         });
         bool Masked(JsonItem node) => document?.Encrypted(node) == true;
@@ -1343,6 +1343,7 @@ internal sealed partial class StudioWindow
             using var next = new CancellationTokenSource();
             parsing = next;
             var source = jsonText = input.Text ?? "";
+            input.SetValue(SourcePresenter.SyntaxProperty, CurrentSyntax() ?? format);
             root = null;
             document = null;
             ResetNode();
@@ -1365,6 +1366,7 @@ internal sealed partial class StudioWindow
                 document = parsed;
                 root = parsed.Root;
                 format = parsed.Format;
+                input.SetValue(SourcePresenter.SyntaxProperty, format);
                 if (Equals(target.SelectedItem, format)) target.SelectedIndex = format == "JSON" ? 2 : 0;
                 if (parsed.Sealed)
                 {

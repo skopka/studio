@@ -10,6 +10,20 @@ internal sealed record ConfigurationDraft(string Scope, string? File, string Tex
 
 internal sealed partial class Vault
 {
+    internal byte[] SealRecovery(ConfigurationDraft draft)
+    {
+        var key = activeKey!.Recover();
+        try { return EncryptPayload(draft, key, salt, "SKPDRAFT"u8.ToArray()); }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
+    }
+
+    internal ConfigurationDraft RecoverDraft(byte[] data)
+    {
+        var key = activeKey!.Recover();
+        try { return Decrypt(data, key, root => root.Deserialize<ConfigurationDraft>()!); }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
+    }
+
     internal ConfigurationDraft? LoadDraft(Guid id) => Read(root =>
         root.TryGetProperty("Drafts", out var drafts) && drafts.ValueKind == JsonValueKind.Object &&
         drafts.TryGetProperty(id.ToString(), out var draft) ? draft.Deserialize<ConfigurationDraft>() : null);
@@ -26,10 +40,7 @@ internal sealed partial class Vault
         try
         {
             var next = EncryptPayload(payload with { Drafts = drafts }, key, salt, Header);
-            if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(envelope))
-                throw new IOException(Ui.Text("Состояние хранилища изменилось."));
-            AtomicFile.Write(path, next);
-            envelope = next;
+            CommitEnvelope(next, envelope);
         }
         finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
     }
@@ -37,6 +48,8 @@ internal sealed partial class Vault
 
 internal sealed partial class SecretManager
 {
+    internal byte[] SealRecovery(ConfigurationDraft draft) => Session.SealRecovery(draft);
+    internal ConfigurationDraft RecoverDraft(byte[] data) => Session.RecoverDraft(data);
     internal ConfigurationDraft? LoadDraft(Guid id) => Session.LoadDraft(id);
     internal void UpdateDrafts(Dictionary<Guid, ConfigurationDraft?> changes) => Session.UpdateDrafts(changes);
 }
@@ -79,9 +92,11 @@ internal sealed partial class StudioWindow
             Ui.Text("Сохранить"), MasterInput(), manager.Unlock) && !pendingSystemLock && TrySaveDrafts();
     }
 
+    private readonly Dictionary<Guid, byte[]> recovery = [];
     private void SaveDrafts(bool locking)
     {
         if (!manager.IsOpen) return;
+        if (locking) foreach (var set in AllTabSets) set.Closed.Clear();
         captureDraft?.Invoke();
         Dictionary<Guid, ConfigurationDraft?> changes = [];
         foreach (var set in AllTabSets)
@@ -92,37 +107,52 @@ internal sealed partial class StudioWindow
                     tab.Sops, tab.RulesChanged, tab.OpenPaths.ToArray(), tab.Caret, tab.Node, tab.Edit, tab.Rename, tab.EditCaret, tab.EditType);
             else if (tab.Persisted) changes[tab.Id] = null;
         }
+        // Isolate every workspace before either the vault or the tab index can fail.
+        if (locking)
+        {
+            foreach (var tab in AllTabSets.SelectMany(s => s.Open))
+            {
+                tab.Query = "";
+                tab.KeyId = Guid.Empty;
+                if (!changes.TryGetValue(tab.Id, out var saved) || saved == null)
+                {
+                    if (!tab.Protected && tab.File != null)
+                    {
+                        tab.ReloadAfterUnlock = tab.Protected = true;
+                        tab.Text = tab.Baseline = "";
+                        tab.OpenPaths.Clear();
+                    }
+                    continue;
+                }
+                recovery[tab.Id] = manager.SealRecovery(saved);
+                tab.Protected = true;
+                tab.Text = tab.Baseline = "";
+                tab.Node = tab.Edit = null;
+                tab.OpenPaths.Clear();
+            }
+        }
+        foreach (var (id, data) in recovery) changes[id] = manager.RecoverDraft(data);
         manager.UpdateDrafts(changes);
         foreach (var set in AllTabSets)
         {
-            if (locking) set.Closed.Clear();
             if (!set.Open.Any(t => changes.ContainsKey(t.Id))) continue;
             foreach (var tab in set.Open)
-            {
-                if (!changes.TryGetValue(tab.Id, out var saved)) continue;
-                tab.Persisted = saved != null;
-                if (locking && saved != null)
-                {
-                    tab.Protected = true;
-                    tab.Text = tab.Baseline = tab.Query = "";
-                    tab.Node = tab.Edit = null;
-                    tab.OpenPaths.Clear();
-                    tab.KeyId = Guid.Empty;
-                }
-            }
+                if (changes.TryGetValue(tab.Id, out var saved)) tab.Persisted = saved != null;
             RememberTabs(set, strict: true);
         }
+        recovery.Clear();
     }
 
     private void RemoveDraft(ConfigurationTab tab)
     {
-        if (!tab.Persisted) return;
+        if (!tab.Persisted) { recovery.Remove(tab.Id); return; }
         manager.UpdateDrafts(new() { [tab.Id] = null });
+        recovery.Remove(tab.Id);
         tab.Persisted = tab.Protected = tab.Restored = false;
         tab.Edit = null;
     }
 
-    private bool OpenDraft(ConfigurationTab tab)
+    private async Task<bool> OpenDraft(ConfigurationTab tab)
     {
         if (!tab.Protected) return true;
         if (!manager.IsOpen)
@@ -132,7 +162,17 @@ internal sealed partial class StudioWindow
                 Action(Ui.Text("Разблокировать"), manager.ScreenLocked ? UnlockWithPin : OpenContainer, "accent"));
             return false;
         }
-        var draft = manager.LoadDraft(tab.Id);
+        if (tab.ReloadAfterUnlock && tab.File != null)
+        {
+            var clean = new ConfigurationTab(0);
+            await ReadConfigurationFile(clean, tab.File);
+            if (!manager.IsOpen || pendingSystemLock || tab != activeTab || section != sopsNav) return false;
+            tab.Text = tab.Baseline = clean.Text;
+            tab.Fingerprint = clean.Fingerprint;
+            tab.ReloadAfterUnlock = tab.Protected = false;
+            return true;
+        }
+        var draft = recovery.TryGetValue(tab.Id, out var data) ? manager.RecoverDraft(data) : manager.LoadDraft(tab.Id);
         if (draft == null || draft.Scope != workspaceTabs.FileName)
         {
             tab.Persisted = tab.Protected = false;
@@ -142,6 +182,7 @@ internal sealed partial class StudioWindow
             status.Text = Ui.Text("Черновик не найден в этом хранилище.");
             return true;
         }
+        recovery.Remove(tab.Id);
         tab.Text = draft.Text;
         tab.File = draft.File;
         tab.Fingerprint = draft.Fingerprint;

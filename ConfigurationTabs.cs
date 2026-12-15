@@ -121,7 +121,7 @@ internal sealed partial class StudioWindow
     private sealed class ConfigurationTab(int number)
     {
         public Guid Id { get; init; } = Guid.NewGuid();
-        public bool Protected, Persisted, Restored, Rename;
+        public bool Protected, Persisted, Restored, Rename, ReloadAfterUnlock;
         public string? Node, Edit;
         public int EditCaret;
         public NodeType? EditType;

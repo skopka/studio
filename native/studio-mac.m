@@ -112,6 +112,6 @@ int studio_peer(int fd) {
     socklen_t len = sizeof(pid);
     char path[PROC_PIDPATHINFO_MAXSIZE];
     if (!getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) && pid > 0 &&
-        proc_pidpath(pid, path, sizeof(path)) > 0 && !strcmp(path, "/usr/bin/ssh-agent")) return 1;
+        proc_pidpath(pid, path, sizeof(path)) > 0 && !strcmp(path, "/usr/bin/ssh-agent")) return pid;
     return 0;
 }

@@ -6,12 +6,12 @@
 
 Перед обновлением сохраните правки и закройте Studio. В настройках «О приложении» проверка обновлений выполняется по запросу. Установленная копия предлагает загрузить пакет своей платформы через браузер. Переносимая открывает страницу релиза. Установку скачанного пакета запускает пользователь.
 
-SOPS 3.12.2 · https://github.com/getsops/sops (MPL-2.0)
+SOPS 3.13.3 · https://github.com/getsops/sops (MPL-2.0)
 age 1.4.0 · https://github.com/FiloSottile/age (BSD-3-Clause)
 
 ## Сборка для разработчика
 
-Используйте чистую рабочую копию, .NET 10 SDK и версию из scripts/package-version.txt. Артефакты и отдельные контрольные суммы лежат в bin/dist/<версия>/. Самостоятельные пакеты включают среду выполнения .NET и отдельные бинарные файлы SOPS и age. Для Windows нужны PowerShell 7, Inno Setup 7.1.1, SignTool из Windows SDK, доступ к службе меток времени и ключ Skopka в TPM. Для теста без ключа явно укажите -Unsigned. Такие файлы размещаются в отдельном подкаталоге unsigned. Укажите полный путь к ISCC.exe, если он отсутствует в PATH.
+Используйте чистую рабочую копию, актуальный .NET 10 SDK (runtime от 10.0.16), Python 3 для проверки пакетов и версию из scripts/package-version.txt. Артефакты и отдельные контрольные суммы лежат в bin/dist/<версия>/. Самостоятельные пакеты включают среду выполнения .NET и отдельные бинарные файлы SOPS и age. Для Windows нужны PowerShell 7, Inno Setup 7.1.1, SignTool из Windows SDK, доступ к службе меток времени и ключ Skopka в TPM. Для теста без ключа явно укажите -Unsigned. Такие файлы размещаются в отдельном подкаталоге unsigned. Укажите полный путь к ISCC.exe, если он отсутствует в PATH.
 
     ./scripts/windows.ps1 -Arch x64 -Compiler 'C:/tools/inno/ISCC.exe'
     ./scripts/windows.ps1 -Arch arm64 -Compiler 'C:/tools/inno/ISCC.exe'

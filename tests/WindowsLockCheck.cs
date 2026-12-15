@@ -137,6 +137,33 @@ public sealed class WindowsLockCheck : Application
                 ScopedControl<TextBox>("Значение JSON").Text = "pending-secret-19";
                 ScopedControl<TextBox>("Значение JSON").CaretIndex = 5;
                 await Task.Delay(100);
+                foreach (var unavailable in new[] { draftVault, projectTabPath })
+                {
+                    using (File.Open(unavailable, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        if (unavailable == draftVault) scopedWindow.OnComputerLocked();
+                        else
+                        {
+                            var release = new TaskCompletionSource();
+                            var run = typeof(StudioWindow).GetMethod("RunAction",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                            var inFlight = (Task)run.Invoke(scopedWindow, [new Func<Task>(() => release.Task)])!;
+                            scopedWindow.OnComputerLocked();
+                            if (((Control)scopedWindow.Content!).IsVisible) throw new Exception("Deferred lock left shell visible");
+                            release.SetResult();
+                            await inFlight;
+                        }
+                        await Task.Delay(250);
+                        if (drafts.IsOpen || scopedWindow.GetVisualDescendants().OfType<TextBox>().Any(b =>
+                            b.Text?.Contains("pending-secret-19") == true || b.Text?.Contains("sandbox") == true))
+                            throw new Exception("Draft exposed on lock write failure");
+                    }
+                    drafts.Unlock("disposable test password");
+                    await GoScoped("Конфигурация");
+                    if (ScopedControl<TextBox>("Значение JSON").Text != "pending-secret-19")
+                        throw new Exception("Draft lost on lock write failure");
+                }
+                Console.WriteLine("PASS: lock during vault and tab preference write failures");
                 scopedWindow.Close(); await Task.Delay(200);
                 if (scopedWindow.IsVisible || File.ReadAllText(draftVault).Contains("pending-secret-19") ||
                     File.ReadAllText(projectTabPath).Contains("pending-secret-19") || File.ReadAllText(projectTabPath).Contains("sandbox"))
@@ -289,6 +316,11 @@ public sealed class WindowsLockCheck : Application
                     states.Set(":pointerover", false); await Idle();
                     CheckSurface();
                     Preview(theme == ThemeVariant.Light ? "sections-light" : "sections");
+                    var presenter = source.GetVisualDescendants().OfType<SourcePresenter>().Single();
+                    var colors = presenter.TextLayout.TextLines.SelectMany(l => l.TextRuns)
+                        .Select(run => run.Properties?.ForegroundBrush).OfType<ISolidColorBrush>()
+                        .Select(brush => brush.Color).Distinct().ToArray();
+                    if (colors.Length < 6) throw new Exception("Missing syntax colors: " + string.Join(", ", colors));
                 }
                 Console.WriteLine("PASS: stable source background on hover and focus in both themes");
                 var searchPath = Field<CheckBox>("Поиск по пути");
@@ -622,6 +654,7 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("Tab strip or menu switch misplaced");
                 Navigate("Режим боковой панели"); await Idle();
                 Navigate("Режим боковой панели"); await Idle();
+                tabButton = Nav("Новая вкладка"); // Dragging rebuilds the strip. Hit-test the live button.
                 var tabOrigin = tabButton.TranslatePoint(default, window);
                 if (Nav("Без имени 2").TranslatePoint(default, window)!.Value.X > 90 || !Nav("Документ").IsEffectivelyVisible)
                     throw new Exception("Editor forced wide rail");
@@ -630,10 +663,11 @@ public sealed class WindowsLockCheck : Application
                 if (tabOrigin != tabButton.TranslatePoint(default, window) || !Named("Сохранить").IsEffectivelyVisible ||
                     Named("Открыть…").IsEffectivelyVisible) throw new Exception("Document drawer");
                 Preview("drawer");
+                await Task.Delay(320); // Wait for the collapsed rail to reach the compositor before hit testing.
                 var targetPoint = tabButton.TranslatePoint(new Point(14, 14), window)!.Value;
                 var hit = window.InputHitTest(targetPoint) as Control;
                 if (hit != tabButton && hit?.GetVisualAncestors().Contains(tabButton) != true)
-                    throw new Exception("Editor drawer intercepted tab clicks");
+                    throw new Exception($"Editor drawer intercepted tab clicks at {targetPoint} ({hit?.GetType().Name})");
                 Navigate("Файл и формат"); await Idle();
                 if (!Named("Открыть…").IsEffectivelyVisible) throw new Exception("Source drawer");
                 Field<TextBox>("JSON").RaiseEvent(new Avalonia.Input.KeyEventArgs {
@@ -1766,12 +1800,9 @@ public sealed class WindowsLockCheck : Application
                     if (destination == "Конфигурация")
                     {
                         await Task.Delay(350);
-                        Field<TextBox>("Поиск").Text = "database.username"; await Idle();
-                        if (manager.IsOpen || Field<TextBox>("Значение JSON").Text != "demo")
-                            throw new Exception("Locked configuration did not expose public username");
-                        Field<TextBox>("Поиск").Text = "database.password"; await Idle();
-                        if (Nav("Раскрыть").IsEffectivelyEnabled || Field<TextBox>("Значение JSON").Text != "••••••••")
-                            throw new Exception("Locked configuration exposed encrypted field");
+                        if (manager.IsOpen || window.GetVisualDescendants().OfType<TextBox>().Any(b =>
+                            b.Text?.Contains("demo") == true || b.Text?.Contains("database") == true))
+                            throw new Exception("Clean configuration still visible on lock");
                     }
                     Click("Разблокировать"); await Idle();
                     var dialog = Active();
@@ -1783,11 +1814,24 @@ public sealed class WindowsLockCheck : Application
                     if (manager.IsOpen || !dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == dots))
                         throw new Exception("Partial PIN did not match the dot indicator");
                     entry.Text = "9999"; await Idle();
-                    if (entry.Text != "9999" || manager.AttemptsLeft != 5) throw new Exception("Premature PIN rejection");
-                    entry.Text = "999999"; await Idle();
+                    if (expected.Length == 6)
+                    {
+                        if (entry.Text != "9999" || manager.AttemptsLeft != 5) throw new Exception("Premature PIN rejection");
+                        entry.Text = "999999"; await Idle();
+                    }
                     if (manager.AttemptsLeft != 4 || !string.IsNullOrEmpty(entry.Text)) throw new Exception("Incorrect PIN retry state");
                     if (manager.IsOpen || Active() != dialog || !entry.IsFocused) throw new Exception("Incorrect PIN accepted");
                     entry.Text = expected; await Idle();
+                    if (destination == "Конфигурация")
+                    {
+                        await Task.Delay(450);
+                        Field<TextBox>("Поиск").Text = "database.username"; await Idle();
+                        if (Field<TextBox>("Значение JSON").Text != "demo")
+                            throw new Exception("Clean configuration did not reload after authentication");
+                        Field<TextBox>("Поиск").Text = "database.password"; await Idle();
+                        if (Field<TextBox>("Значение JSON").Text != "••••••••")
+                            throw new Exception("Reload exposed encrypted field");
+                    }
                     bool correctSection = destination == "Конфигурация" ? Nav("Новая вкладка").IsEffectivelyVisible :
                         window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Мои секреты" && t.FontSize == 32);
                     if (!manager.IsOpen || Active() != window || !correctSection) throw new Exception("Wrong destination after PIN unlock");

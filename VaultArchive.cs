@@ -23,14 +23,19 @@ internal sealed partial class Vault
         try
         {
             var bytes = EncryptPayload(archive, key, exportSalt, ExportHeader);
+            ImportSafety.Check(bytes.Length, ImportSafety.RecoveryLimit);
+            archive.Validate();
             AtomicFile.Write(destination, bytes, overwrite: false);
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    public static VaultArchive ReadExport(string source, string password)
+    public static VaultArchive ReadExport(string source, string password, bool recovery = false)
     {
-        var bytes = File.ReadAllBytes(source);
+        using var file = File.OpenRead(source);
+        ImportSafety.Check(file.Length, recovery ? ImportSafety.RecoveryLimit : ImportSafety.StudioLimit);
+        var bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
         if (bytes.Length < 52 || !bytes.AsSpan(0, 8).SequenceEqual(ExportHeader)) throw VaultArchive.Invalid();
         var key = DeriveKey(password, bytes.AsSpan(8, 16));
         try
@@ -95,6 +100,7 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
     public void Validate()
     {
         if (Secrets == null || Links == null || Projects == null || Files == null ||
+            Secrets.Length > 50000 || Projects.Length > 50000 || Links.Length > 200000 || Files.Length > 200000 ||
             Secrets.Any(e => e?.Title == null || e.Title.Id == Guid.Empty || !Enum.IsDefined(e.Title.Kind) ||
                 string.IsNullOrWhiteSpace(e.Title.Name) || e.Title.Project == null || string.IsNullOrEmpty(e.Value) ||
                 e.Details == null || e.Passphrase == null || e.PrivateNote == null ||
@@ -122,14 +128,48 @@ internal sealed partial class SecretManager
 
     public (int Imported, int Skipped) Import(VaultArchive archive, bool replace, bool preview = false)
     {
-        archive.Validate();
+        var plan = PlanImport(archive, replace);
+        if (!preview) ApplyImport(plan, false);
+        return (plan.Imported, plan.Skipped);
+    }
+
+    internal sealed record ImportPlan(object Revision, object Catalog, Library Default, Library? WithBindings,
+        int Imported, int Skipped, string[] Changes);
+
+    internal void ApplyImport(ImportPlan plan, bool restoreBindings)
+    {
+        if (!ReferenceEquals(plan.Revision, Session.Revision) || !ReferenceEquals(plan.Catalog, store.Catalog))
+            throw new IOException(Ui.Text("Состояние хранилища изменилось."));
+        var chosen = restoreBindings ? plan.WithBindings ?? throw VaultArchive.Invalid() : plan.Default;
+        SaveWithProjects(chosen with { Links = CheckLinks(chosen.Links.ToList()) });
+    }
+
+    internal int ExportCount(Guid[]? projects, bool related) =>
+        VaultArchive.Select(Session.Library, projects, related).Secrets.Length;
+
+    internal ImportPlan PlanImport(VaultArchive archive, bool replace) =>
+        BuildPlan(archive, replace, Session.Library, Session.Revision, store.Catalog, default);
+
+    internal Task<ImportPlan> PlanImportAsync(VaultArchive archive, bool replace, CancellationToken token)
+    {
         var local = Session.Library;
+        var revision = Session.Revision;
+        var catalog = store.Catalog;
+        return Task.Run(() => BuildPlan(archive, replace, local, revision, catalog, token), token);
+    }
+
+    private static ImportPlan BuildPlan(VaultArchive archive, bool replace, Library local, object revision,
+        ProjectCatalog catalog, CancellationToken token)
+    {
+        archive.Validate();
         var entries = replace ? new Dictionary<Guid, ProjectSecret>() : local.Secrets.ToDictionary(e => e.Title.Id);
+        var existing = entries.Keys.ToHashSet();
         var initialCount = entries.Count;
         var remap = new Dictionary<Guid, Guid>();
         var ageKeys = entries.Values.Where(e => e.Title.Kind == SecretKind.Age).ToDictionary(e => e.Value, e => e.Title.Id);
         foreach (var entry in archive.Secrets)
         {
+            token.ThrowIfCancellationRequested();
             var id = entry.Title.Id;
             if (entry.Title.Kind == SecretKind.Age && !IsAgeKey(entry.Value)) throw VaultArchive.Invalid();
             if (entries.ContainsKey(id)) remap[id] = id;
@@ -145,9 +185,12 @@ internal sealed partial class SecretManager
 
         // Preserve the local project catalog and settings in both modes.
         var projects = local.Projects.Select(p => replace ? p with { Entries = [] } : p).ToList();
+        var positions = projects.Select((p, index) => (p.Id, index)).ToDictionary(x => x.Id, x => x.index);
+        var names = projects.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var imported in archive.Projects)
         {
-            var index = projects.FindIndex(p => p.Id == imported.Id);
+            token.ThrowIfCancellationRequested();
+            var index = positions.GetValueOrDefault(imported.Id, -1);
             var ids = imported.Entries.Select(id => remap[id]).Distinct().ToArray();
             if (index >= 0)
             {
@@ -158,25 +201,43 @@ internal sealed partial class SecretManager
             else
             {
                 var name = imported.Name;
-                for (int n = 2; projects.Any(p => p.Named(name)); n++) name = $"{imported.Name} ({n})";
+                for (int n = 2; !names.Add(name); n++) name = $"{imported.Name} ({n})";
                 projects.Add(imported with { Name = name, Entries = ids });
             }
         }
         var links = replace ? new List<SecretLink>() : local.Links.ToList();
+        static (Guid, Guid) Pair(Guid a, Guid b) => a.CompareTo(b) < 0 ? (a, b) : (b, a);
+        var localLinks = local.Links.ToHashSet();
+        var pairs = links.Select(l => Pair(l.First, l.Second)).ToHashSet();
         foreach (var link in archive.Links)
         {
+            token.ThrowIfCancellationRequested();
             var first = remap[link.First];
             var second = remap[link.Second];
-            if (first != second && !links.Any(l => l.Includes(first) && l.Includes(second)))
+            if (first != second && pairs.Add(Pair(first, second)))
                 links.Add(link with { First = first, Second = second });
         }
+        var changes = new List<string>();
+        var safeProjects = projects.Select(p =>
+        {
+            token.ThrowIfCancellationRequested();
+            var current = positions.TryGetValue(p.Id, out var i) ? local.Projects[i].Entries.ToHashSet() : [];
+            var additions = p.Entries.Where(id => existing.Contains(id) && !current.Contains(id)).ToHashSet();
+            foreach (var id in additions) changes.Add($"{p.Name} ← {entries[id].Title.Name} ({id})");
+            return p with { Entries = p.Entries.Where(id => !additions.Contains(id)).ToArray() };
+        }).ToArray();
+        var safeLinks = links.Where(l => replace || localLinks.Contains(l) ||
+            !(existing.Contains(l.First) || existing.Contains(l.Second))).ToArray();
+        foreach (var link in links.Except(safeLinks))
+            changes.Add($"{entries[link.First].Title.Name} ({link.First}) ↔ {entries[link.Second].Title.Name} ({link.Second})");
         var merged = local with
         {
             Files = local.Files.Union(archive.Files).ToArray(),
-            Secrets = entries.Values.ToArray(), Links = CheckLinks(links)
+            Secrets = entries.Values.ToArray(), Links = CheckLinks(safeLinks.ToList())
         };
-        if (!preview) SaveWithProjects(merged.WithProjects(projects.ToArray()));
+        var alternate = changes.Count == 0 ? null : (merged with { Links = links.ToArray() }).WithProjects(projects.ToArray());
         var importedCount = entries.Count - initialCount;
-        return (importedCount, archive.Secrets.Length - importedCount);
+        return new(revision, catalog, merged.WithProjects(safeProjects), alternate,
+            importedCount, archive.Secrets.Length - importedCount, changes.ToArray());
     }
 }

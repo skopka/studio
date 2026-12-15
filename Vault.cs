@@ -30,6 +30,8 @@ internal sealed partial record Library(string[] Identities, string[] Files)
 
 internal sealed record PinVerifier(byte[] Salt, byte[] Hash)
 {
+    // This optional hint is stored only inside the authenticated vault.
+    public int? Digits { get; init; }
     public bool Hello { get; init; }
 }
 
@@ -117,8 +119,15 @@ internal sealed partial class Vault : IDisposable
     private readonly FileStream lease;
     private SessionKey? activeKey;
     private byte[] envelope = [];
+    internal object Revision => envelope;
     private byte[] salt;
     private SessionKey? suspendedKey;
+    private byte[]? suspendedDigest;
+    private void CheckSuspended(byte[] data)
+    {
+        if (suspendedKey != null && !SHA256.HashData(data).AsSpan().SequenceEqual(suspendedDigest))
+            throw new IOException(Ui.Text("Контейнер изменён извне. Откройте его заново. Исходный файл сохранён."));
+    }
     // Full snapshots are needed for writes. Reads project only the fields the caller needs.
     private sealed record Payload(ProjectSecret[] Secrets, PinVerifier? Pin, SecretLink[] Links,
         Dictionary<Guid, Guid[]> Memberships, Dictionary<Guid, Guid>? FileKeys = null, Dictionary<Guid, ConfigurationDraft>? Drafts = null);
@@ -210,7 +219,11 @@ internal sealed partial class Vault : IDisposable
             salt = data == null ? RandomNumberGenerator.GetBytes(16) : data[8..24];
             Rfc2898DeriveBytes.Pbkdf2(password.AsSpan(), salt, key, 600_000, HashAlgorithmName.SHA256);
             activeKey = SessionKey.Protect(key, preferHardware: false);
-            if (data == null) Save(new Library([], []));
+            if (data == null)
+            {
+                var previous = replace ? File.ReadAllBytes(path) : null;
+                CommitEnvelope(Encrypt(new Library([], []), key), previous);
+            }
             else Load(data, key);
         }
         catch { Dispose(); throw; }
@@ -226,8 +239,7 @@ internal sealed partial class Vault : IDisposable
             if (!data.AsSpan(0, 8).SequenceEqual("SKOPKA03"u8))
                 legacy = legacy.ImportAge(legacy.Identities, "SOPS").MigrateProjects();
             var migrated = Encrypt(store.Import(legacy), candidate);
-            AtomicFile.Write(path, migrated);
-            envelope = migrated;
+            CommitEnvelope(migrated, data);
             return;
         }
         Read(data, candidate, root => root.GetProperty("Secrets").GetArrayLength());
@@ -261,6 +273,7 @@ internal sealed partial class Vault : IDisposable
         finally { CryptographicOperations.ZeroMemory(key); }
         activeKey.Dispose();
         activeKey = null;
+        suspendedDigest = SHA256.HashData(envelope);
         envelope = [];
     }
 
@@ -271,7 +284,9 @@ internal sealed partial class Vault : IDisposable
             : DeriveKey(masterPassword);
         try
         {
-            Load(File.ReadAllBytes(path), candidate);
+            var data = File.ReadAllBytes(path);
+            CheckSuspended(data);
+            Load(data, candidate);
             activeKey = SessionKey.Protect(candidate, preferHardware: false);
             suspendedKey.Dispose();
             suspendedKey = null;
@@ -308,6 +323,7 @@ internal sealed partial class Vault : IDisposable
     public void ChangePassword(string current, string replacement)
     {
         var data = File.ReadAllBytes(path);
+        CheckSuspended(data);
         if (!ValidHeader(data) || !data.AsSpan(8, 16).SequenceEqual(salt) ||
             (activeKey != null && !data.AsSpan().SequenceEqual(envelope)))
             throw new IOException(Ui.Text("Состояние хранилища изменилось."));
@@ -326,7 +342,7 @@ internal sealed partial class Vault : IDisposable
             });
             Decrypt(updated, nextKey!, root => root.GetProperty("Secrets").GetArrayLength());
             if (activeKey != null) protectedKey = SessionKey.Protect(nextKey!, preferHardware: false);
-            AtomicFile.Write(path, updated);
+            CommitEnvelope(updated, data);
             salt = nextSalt;
             activeKey?.Dispose();
             activeKey = protectedKey;
@@ -343,7 +359,7 @@ internal sealed partial class Vault : IDisposable
         }
     }
 
-    private byte[] Encrypt(Library library, byte[] key)
+    private byte[] Encrypt(Library library, byte[] key, ProjectCatalog? catalog = null)
     {
         var projects = library.Projects.ToDictionary(p => p.Name, p => p.Id, StringComparer.OrdinalIgnoreCase);
         var secrets = library.Secrets.Select(e => e with
@@ -351,7 +367,7 @@ internal sealed partial class Vault : IDisposable
             Title = e.Title with { Project = "", PrimaryProject = projects.GetValueOrDefault(e.Title.Project) }
         }).ToArray();
         var memberships = library.Projects.Where(p => p.Entries.Length > 0).ToDictionary(p => p.Id, p => p.Entries);
-        var fileKeys = store.Catalog.Attachments.Where(a => library.FileKeys.TryGetValue(a.Id, out var keyId) &&
+        var fileKeys = (catalog ?? store.Catalog).Attachments.Where(a => library.FileKeys.TryGetValue(a.Id, out var keyId) &&
             memberships.TryGetValue(a.Project, out var entries) && entries.Contains(keyId))
             .ToDictionary(a => a.Id, a => library.FileKeys[a.Id]);
         var drafts = envelope.Length == 0 ? null : Read(envelope, key, root =>
@@ -375,14 +391,33 @@ internal sealed partial class Vault : IDisposable
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    public void Save(Library library)
+    private void CheckSnapshot(byte[] expected)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length != expected.Length ||
+            !File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
+            throw new IOException(Ui.Text("Контейнер изменён извне. Файл сохранён без изменений. Перед повторным открытием можно экспортировать снимок сеанса через настройки."));
+    }
+
+    private void CommitEnvelope(byte[] next, byte[]? expected)
+    {
+        AtomicFile.Write(path, next, expected != null, expected == null ? null : () => CheckSnapshot(expected));
+        envelope = next;
+    }
+
+    public void Save(Library library, ProjectCatalog? catalog = null)
     {
         var key = activeKey!.Recover();
         byte[] data;
-        try { data = Encrypt(library, key); }
+        try
+        {
+            if (catalog != null) catalog = ProjectStore.Prepare(catalog);
+            data = Encrypt(library, key, catalog);
+        }
         finally { CryptographicOperations.ZeroMemory(key); }
-        AtomicFile.Write(path, data);
-        envelope = data;
+        var previous = envelope;
+        CheckSnapshot(previous);
+        if (catalog == null) CommitEnvelope(data, previous);
+        else store.Commit(path, previous, data, catalog, () => CommitEnvelope(data, previous));
     }
 
     public void Dispose()
