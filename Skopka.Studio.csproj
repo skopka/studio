@@ -44,6 +44,21 @@
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(TpmOutput)'))" />
     <Exec Command="&quot;$(TpmCompiler)&quot; -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now &quot;$(MSBuildProjectDirectory)/native/skopka-tpm2.c&quot; -o &quot;$(TpmOutput)&quot; -ltss2-esys -ltss2-tctildr" />
   </Target>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux-')))">
+    <FileCompiler Condition="'$(FileCompiler)' == '' and '$(TpmCompiler)' != ''">$(TpmCompiler)</FileCompiler>
+    <FileCompiler Condition="'$(FileCompiler)' == '' and '$(RuntimeIdentifier)' == 'linux-arm64'">aarch64-linux-gnu-gcc</FileCompiler>
+    <FileCompiler Condition="'$(FileCompiler)' == '' and '$(RuntimeIdentifier)' == 'linux-x64'">x86_64-linux-gnu-gcc</FileCompiler>
+    <FileCompiler Condition="'$(FileCompiler)' == ''">cc</FileCompiler>
+    <FileLibrary>$(BaseIntermediateOutputPath)native/$(Configuration)/$(RuntimeIdentifier)/libstudio-files.so</FileLibrary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(FileLibrary)' != ''">
+    <None Include="$(FileLibrary)" Link="libstudio-files.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CompileLinuxFiles" BeforeTargets="PrepareForBuild" Condition="'$(FileLibrary)' != ''"
+          Inputs="$(MSBuildProjectDirectory)/native/studio-files.c" Outputs="$(FileLibrary)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(FileLibrary)'))" />
+    <Exec Command="&quot;$(FileCompiler)&quot; -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now &quot;$(MSBuildProjectDirectory)/native/studio-files.c&quot; -o &quot;$(FileLibrary)&quot;" />
+  </Target>
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx-')))">
     <MacLibrary>$(BaseIntermediateOutputPath)native/$(Configuration)/$(RuntimeIdentifier)/libstudio-mac.dylib</MacLibrary>
     <MacArch Condition="'$(RuntimeIdentifier)' == 'osx-x64'">-arch x86_64</MacArch>
@@ -53,8 +68,8 @@
     <None Include="$(MacLibrary)" Link="libstudio-mac.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="CompileMacSecurity" BeforeTargets="PrepareForBuild" Condition="'$(MacLibrary)' != ''"
-          Inputs="$(MSBuildProjectDirectory)/native/studio-mac.m" Outputs="$(MacLibrary)">
+          Inputs="$(MSBuildProjectDirectory)/native/studio-mac.m;$(MSBuildProjectDirectory)/native/studio-files.c" Outputs="$(MacLibrary)">
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(MacLibrary)'))" />
-    <Exec Command="xcrun clang -dynamiclib -fobjc-arc -fblocks -Wall -mmacosx-version-min=14.0 $(MacArch) -framework AppKit -framework Security -framework LocalAuthentication -install_name @rpath/libstudio-mac.dylib &quot;$(MSBuildProjectDirectory)/native/studio-mac.m&quot; -o &quot;$(MacLibrary)&quot;" />
+    <Exec Command="xcrun clang -dynamiclib -fobjc-arc -fblocks -Wall -mmacosx-version-min=14.0 $(MacArch) -framework AppKit -framework Security -framework LocalAuthentication -install_name @rpath/libstudio-mac.dylib &quot;$(MSBuildProjectDirectory)/native/studio-mac.m&quot; &quot;$(MSBuildProjectDirectory)/native/studio-files.c&quot; -o &quot;$(MacLibrary)&quot;" />
   </Target>
 </Project>

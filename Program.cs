@@ -188,7 +188,7 @@ internal sealed partial class StudioWindow : Window
             try
             {
                 Directory.CreateDirectory(preferences);
-                File.WriteAllText(path, JsonSerializer.Serialize(normal));
+                AtomicFile.WriteText(path, JsonSerializer.Serialize(normal));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         };
@@ -240,7 +240,7 @@ internal sealed partial class StudioWindow : Window
         var previous = pinDialog;
         pinDialog = dialog;
         try { return await dialog.ShowDialog<bool>(owner ?? this) && !pendingSystemLock; }
-        finally { pinDialog = previous; status.Text = ""; }
+        finally { pinDialog = previous; SetStatus(""); }
     }
 
     private Task RunNavigation(Func<Task> navigate) => RunAction(async () =>
@@ -259,13 +259,27 @@ internal sealed partial class StudioWindow : Window
         busy = true;
         body.IsEnabled = false;
         editorCommands.IsEnabled = false;
-        status.Text = Ui.Text("Выполняется…");
+        SetStatus(Ui.Text("Выполняется…"));
         try { await run(); }
-        catch (CryptographicException) { status.Text = Ui.Text("Неверный пароль или повреждённое хранилище."); }
-        catch (JsonException) { status.Text = Ui.Text("Проверьте синтаксис JSON. Строки вводятся в двойных кавычках."); }
-        catch (YamlDotNet.Core.YamlException) { status.Text = Ui.Text("Не удалось прочитать структуру YAML."); }
-        catch (OperationCanceledException) { status.Text = Ui.Text("Время ожидания истекло."); }
-        catch (Exception ex) { status.Text = ex is IOException or InvalidOperationException or InvalidDataException ? ex.Message : Ui.Text("Операция завершилась ошибкой."); }
+        catch (ProjectSelectionException ex)
+        {
+            SetStatus(ex.Message, error: true);
+            if (pendingSystemLock) return;
+            var dialog = PinWindow(Ui.Text("Переключение проекта"));
+            var close = new Button { Content = Ui.Text("Закрыть"), IsDefault = true, IsCancel = true };
+            close.Click += (_, _) => dialog.Close();
+            dialog.Content = new StackPanel { Margin = new Thickness(24), Spacing = 16,
+                Children = { ErrorLabel(ex.Message), close } };
+            var previous = pinDialog;
+            pinDialog = dialog;
+            try { await dialog.ShowDialog(previous ?? this); }
+            finally { pinDialog = previous; }
+        }
+        catch (CryptographicException) { SetStatus(Ui.Text("Неверный пароль или повреждённое хранилище."), error: true); }
+        catch (JsonException) { SetStatus(Ui.Text("Проверьте синтаксис JSON. Строки вводятся в двойных кавычках."), error: true); }
+        catch (YamlDotNet.Core.YamlException) { SetStatus(Ui.Text("Не удалось прочитать структуру YAML."), error: true); }
+        catch (OperationCanceledException) { SetStatus(Ui.Text("Время ожидания истекло."), error: true); }
+        catch (Exception ex) { SetStatus(ex is IOException or InvalidOperationException or InvalidDataException ? ex.Message : Ui.Text("Операция завершилась ошибкой."), error: true); }
         finally
         {
             busy = false;
@@ -292,7 +306,7 @@ internal sealed partial class StudioWindow : Window
         body = new StackPanel { Spacing = 16, Margin = new Thickness(36, 34) };
         body.Children.Add(new TextBlock { Text = heading, FontSize = 32, FontWeight = FontWeight.SemiBold });
         work.Content = body;
-        status.Text = "";
+        SetStatus("");
     }
 
     private static StackPanel Row(params Control[] controls)

@@ -56,11 +56,11 @@ internal sealed partial class StudioWindow
         try
         {
             Directory.CreateDirectory(preferences);
-            File.WriteAllText(AgentPreferences, JsonSerializer.Serialize(selection));
+            AtomicFile.WriteText(AgentPreferences, JsonSerializer.Serialize(selection));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { saved = false; }
         await AgentTool();
-        if (!saved) status.Text = Ui.Text("Выбор агента действует только до закрытия Studio.");
+        if (!saved) SetStatus(Ui.Text("Выбор агента действует только до закрытия Studio."), error: true);
     }
 
     private async Task AgentTool()
@@ -115,7 +115,7 @@ internal sealed partial class StudioWindow
         }
         if (agentProblem != null)
         {
-            Card(Label(agentProblem));
+            Card(ErrorLabel(agentProblem));
             return;
         }
         if (agentSnapshot is not { } snapshot) return;
@@ -270,7 +270,7 @@ internal sealed partial class StudioWindow
                         }, fromAgent: true);
                     }
                     FullCard(Current());
-                    status.Text = "";
+                    SetStatus("");
                 }, "accent"));
             }
             else if (manager.IsOpen) panel.Children.Add(Label(Ui.Text("Нет совпадений в Studio")));
@@ -316,7 +316,7 @@ internal sealed partial class StudioWindow
             Label(title.ToString(), 19), Label(target.Endpoint, 14), Label(Ui.Text("Передать приватный ключ агенту OpenSSH? Агент сможет использовать его и после блокировки Studio.")),
             Row(add, cancel) } };
         pinDialog = dialog;
-        try { if (!await dialog.ShowDialog<bool>(this)) { status.Text = ""; return; } }
+        try { if (!await dialog.ShowDialog<bool>(this)) { SetStatus(""); return; } }
         finally { pinDialog = null; }
         if (!manager.IsOpen || pendingSystemLock) return;
         var bytes = Encoding.UTF8.GetBytes(manager.ReadValue(title.Id));
@@ -341,7 +341,10 @@ internal sealed partial class StudioWindow
         if (!pendingSystemLock) await AgentTool();
         if (pendingSystemLock) return;
         if (agentSnapshot != null)
-            status.Text = agentSnapshot.Keys.Any(k => k.Blob == identity.Blob)
-                ? Ui.Text(exists ? "Ключ уже в агенте." : "Ключ добавлен в агент.") : Ui.Text("Агент не подтвердил добавление ключа.");
+        {
+            var confirmed = agentSnapshot.Keys.Any(k => k.Blob == identity.Blob);
+            SetStatus(confirmed ? Ui.Text(exists ? "Ключ уже в агенте." : "Ключ добавлен в агент.")
+                : Ui.Text("Агент не подтвердил добавление ключа."), error: !confirmed);
+        }
     }
 }

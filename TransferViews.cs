@@ -30,7 +30,7 @@ internal sealed partial class StudioWindow
     {
         var dialog = PinWindow(title);
         dialog.Width = 620;
-        var error = Label("");
+        var error = ErrorLabel("");
         error.IsVisible = false;
         var submit = new Button { Content = action, IsDefault = true };
         submit.Classes.Add("accent");
@@ -65,10 +65,10 @@ internal sealed partial class StudioWindow
         pinDialog = dialog;
         bool saved;
         try { saved = await dialog.ShowDialog<bool>(this); }
-        finally { pinDialog = null; status.Text = ""; }
+        finally { pinDialog = null; SetStatus(""); }
         if (!saved || pendingSystemLock) return;
         if (importing) AfterAuthentication();
-        status.Text = message;
+        SetStatus(message ?? "");
     }
 
     private Task ExportDialog() => ExportDialog(null);

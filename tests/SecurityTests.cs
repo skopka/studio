@@ -1,4 +1,5 @@
 using Skopka.Studio;
+using System.Security.Cryptography;
 using System.Security.AccessControl;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -10,8 +11,273 @@ using Avalonia.Threading;
 
 internal static class SecurityTests
 {
+    [DllImport("advapi32.dll", EntryPoint = "SetFileSecurityW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetFileSecurity(string path, uint information, byte[] descriptor);
+
+    internal static void WindowsAcl()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string aces = "(A;ID;FA;;;SY)(A;ID;FA;;;BA)";
+        static bool Equal(string a, string b) => AtomicFile.SameDacl(new(a), new(b));
+        if (!Equal("D:" + aces, "D:AI" + aces) || !Equal("D:AI" + aces, "D:" + aces))
+            throw new Exception("AI normalization rejected");
+        foreach (var changed in new[] {
+            "D:P" + aces, "D:AR" + aces, "D:" + aces.Replace("FA", "FR"),
+            "D:" + aces.Replace("ID", "CI"), "D:" + aces.Replace(";ID;", ";;"),
+            "D:" + aces.Replace("(A;", "(D;"), "D:" + aces.Replace("BA", "BU"),
+            "D:" + aces + "(A;ID;FR;;;BU)", "D:(A;ID;FA;;;BA)(A;ID;FA;;;SY)", "D:" })
+            if (Equal("D:AI" + aces, changed)) throw new Exception("Unexpected DACL accepted: " + changed);
+        Console.WriteLine("PASS: AI only, protection, inheritance, mask, allow/deny, SID, extra and reordered ACEs");
+        var dir = Directory.CreateTempSubdirectory("studio-acl-");
+        try
+        {
+            var vault = Path.Combine(dir.FullName, "vault.bin");
+            var file = new FileInfo(Path.Combine(dir.FullName, "projects.json"));
+            var store = new ProjectStore(vault);
+            var project = new PublicProject(Guid.NewGuid(), "Work", "", "#5595E8", []);
+            store.Write(new ProjectCatalog([project], [], null));
+            // Use an ordinary inherited file, then emulate a legacy DACL without AI.
+            var inherited = Path.Combine(dir.FullName, "inherited");
+            File.WriteAllBytes(inherited, File.ReadAllBytes(file.FullName));
+            File.Move(inherited, file.FullName, true);
+            const AccessControlSections access = AccessControlSections.Access;
+            string ReadAcl() => file.GetAccessControl(access).GetSecurityDescriptorSddlForm(access);
+            var original = ReadAcl().Replace("D:AI(", "D:(");
+            var descriptor = new RawSecurityDescriptor(original);
+            var bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
+            if (!SetFileSecurity(file.FullName, 4, bytes))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if (ReadAcl() != original || !original.Contains(";ID;")) throw new Exception("Legacy ACL fixture failed");
+            Console.WriteLine("Legacy projects.json with inherited ACEs and no AI");
+            AtomicFile.WriteConfiguration(file.FullName, File.ReadAllBytes(file.FullName), true);
+            if (ReadAcl().Replace("D:AI(", "D:(") != original) throw new Exception("Configuration ACL lost");
+            Console.WriteLine("PASS: inherited configuration ACL, AI=" + ReadAcl().StartsWith("D:AI"));
+            store.Write(store.Catalog with { SelectedProject = project.Id });
+            var tightened = file.GetAccessControl(access);
+            if (new ProjectStore(vault).Catalog.SelectedProject != project.Id || !tightened.AreAccessRulesProtected ||
+                tightened.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)).Count != 1)
+                throw new Exception("Project selection or private ACL lost");
+            Console.WriteLine("PASS: inherited projects.json becomes private after selection");
+            var saved = File.ReadAllBytes(file.FullName);
+            var savedAcl = ReadAcl();
+            try
+            {
+                AtomicFile.Write(file.FullName, [9], check: () => throw new IOException("fixture"));
+                throw new Exception("Pre-commit failure ignored");
+            }
+            catch (IOException ex) when (ex.Message == "fixture") { }
+            if (!File.ReadAllBytes(file.FullName).SequenceEqual(saved) || ReadAcl() != savedAcl ||
+                dir.GetFiles().Any(f => f.Name.StartsWith("projects.json.", StringComparison.Ordinal))) throw new Exception("Failed write left changes");
+            using var manager = new SecretManager(vault);
+            manager.Create("fixture password");
+            var vaultFile = new FileInfo(vault);
+            var protectedAcl = vaultFile.GetAccessControl(access);
+            if (!protectedAcl.AreAccessRulesProtected) throw new Exception("Unprotected vault");
+            manager.AddSecret("Work", "fixture", "value");
+            if (!Equal(protectedAcl.GetSecurityDescriptorSddlForm(access),
+                vaultFile.GetAccessControl(access).GetSecurityDescriptorSddlForm(access)))
+                throw new Exception("Protected vault ACL changed");
+            manager.SelectProject(null);
+            manager.SelectProject(project.Id);
+            if (manager.CurrentProject?.Id != project.Id) throw new Exception("Project not selected");
+            Console.WriteLine("PASS: failed write, cleanup, protected encrypted vault and project switching");
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int setxattr(string path, string key, byte[] value, nuint length, int flags);
+    [DllImport("libc", SetLastError = true)]
+    private static extern nint getxattr(string path, string key, byte[] value, nuint length);
+    [DllImport("libc")]
+    private static extern int link(string existing, string path);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string path, string existing, nint security);
+
+    internal static void AtomicFiles()
+    {
+        WindowsAcl();
+        var dir = Directory.CreateTempSubdirectory("studio-files-");
+        try
+        {
+            string file = Path.Combine(dir.FullName, "config.json");
+            static void Rejected(Action write)
+            {
+                try { write(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+                throw new Exception("Unsafe overwrite accepted");
+            }
+            static string Tool(string command, params string[] args)
+            {
+                var info = new ProcessStartInfo(command) { RedirectStandardOutput = true, UseShellExecute = false };
+                foreach (var arg in args) info.ArgumentList.Add(arg);
+                using var process = Process.Start(info)!;
+                var text = process.StandardOutput.ReadToEnd();
+                process.WaitForExit();
+                if (process.ExitCode != 0) throw new Exception(command);
+                return text.Trim();
+            }
+
+            AtomicFile.WriteConfiguration(file, [1], false);
+            Rejected(() => AtomicFile.WriteConfiguration(file, [2], false));
+            Rejected(() => AtomicFile.WriteConfiguration(file, [2], true, () => throw new IOException("fixture")));
+            if (File.ReadAllBytes(file)[0] != 1) throw new Exception("Original damaged");
+            var before = File.GetAttributes(file);
+            File.SetAttributes(file, before | FileAttributes.ReadOnly);
+            try
+            {
+                Rejected(() => AtomicFile.WriteConfiguration(file, [2], true));
+                Rejected(() => AtomicFile.Write(file, [2]));
+                if (!File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly) || File.ReadAllBytes(file)[0] != 1)
+                    throw new Exception("Read-only file changed");
+            }
+            finally { File.SetAttributes(file, before); }
+            Console.WriteLine("PASS: read-only destination preserved for both policies");
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(file, FileAttributes.Hidden);
+                AtomicFile.WriteConfiguration(file, [1], true);
+                if (!File.GetAttributes(file).HasFlag(FileAttributes.Hidden)) throw new Exception("Hidden flag lost");
+                File.WriteAllText(file + ":fixture", "stream");
+                Rejected(() => AtomicFile.WriteConfiguration(file, [2], true));
+                if (File.ReadAllText(file + ":fixture") != "stream") throw new Exception("Lost ADS");
+                File.Delete(file + ":fixture");
+                Console.WriteLine("PASS: Windows hidden flag and alternate stream refusal");
+            }
+            else
+            {
+                var mode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                if (File.GetUnixFileMode(file) != mode) throw new Exception("Non-private new file");
+                File.SetUnixFileMode(file, mode | UnixFileMode.GroupRead | UnixFileMode.UserExecute);
+                var identity = OperatingSystem.IsMacOS() ? Tool("/usr/bin/stat", "-f", "%u:%g:%p", file)
+                    : Tool("/usr/bin/stat", "-c", "%u:%g:%a", file);
+                AtomicFile.WriteConfiguration(file, [1], true);
+                if (identity != (OperatingSystem.IsMacOS() ? Tool("/usr/bin/stat", "-f", "%u:%g:%p", file)
+                    : Tool("/usr/bin/stat", "-c", "%u:%g:%a", file))) throw new Exception("Owner, group or mode changed");
+                var symlink = file + ".link";
+                File.CreateSymbolicLink(symlink, file);
+                Rejected(() => AtomicFile.WriteConfiguration(symlink, [2], true));
+                Rejected(() => AtomicFile.Write(symlink, [2]));
+                if (new FileInfo(symlink).LinkTarget != file) throw new Exception("Symlink lost");
+                File.CreateSymbolicLink(file + ".dangling", file + ".absent");
+                Rejected(() => AtomicFile.Write(file + ".dangling", [2]));
+                if (OperatingSystem.IsLinux())
+                {
+                    static void Set(string file, string name, byte[] value)
+                    {
+                        if (setxattr(file, name, value, (nuint)value.Length, 0) != 0)
+                            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                    }
+                    static byte[] Get(string file, string name)
+                    {
+                        var buffer = new byte[4096];
+                        int n = (int)getxattr(file, name, buffer, (nuint)buffer.Length);
+                        if (n < 0 && Marshal.GetLastWin32Error() == 61) return [];
+                        if (n < 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                        return buffer[..n];
+                    }
+                    // Linux ACL version 2: owner, named user, owning group, mask, others.
+                    static byte[] Acl(uint user) => new uint[] { 2, 0x00070001, uint.MaxValue, 0x00040002, user,
+                        4, uint.MaxValue, 0x00040010, uint.MaxValue, 0x20, uint.MaxValue }.SelectMany(BitConverter.GetBytes).ToArray();
+                    const string access = "system.posix_acl_access";
+                    Set(dir.FullName, "system.posix_acl_default", Acl(12346));
+                    Set(file, access, Acl(12345));
+                    Set(file, "user.studio", [0, 3, 0, 255]);
+                    var label = Get(file, "security.selinux");
+                    AtomicFile.WriteConfiguration(file, [1], true);
+                    if (!Get(file, access).SequenceEqual(Acl(12345)) ||
+                        !Get(file, "user.studio").SequenceEqual(new byte[] { 0, 3, 0, 255 }) ||
+                        !Get(file, "security.selinux").SequenceEqual(label)) throw new Exception("Linux metadata mismatch");
+                    Console.WriteLine("PASS: named ACL, mask, different default ACL, binary xattr, SELinux label present=" + (label.Length > 0));
+                    var state = Path.Combine(dir.FullName, "theme.txt");
+                    File.WriteAllText(state, "old");
+                    AtomicFile.WriteText(state, "new");
+                    if (File.GetUnixFileMode(state) != mode || Get(state, access).Length != 0)
+                        throw new Exception("Private file inherited grants");
+                    File.SetUnixFileMode(file, mode | UnixFileMode.SetUser);
+                    Rejected(() => AtomicFile.WriteConfiguration(file, [2], true));
+                    File.SetUnixFileMode(file, mode);
+                }
+                else if (OperatingSystem.IsMacOS())
+                {
+                    Tool("/usr/bin/xattr", "-w", "com.skopka.fixture", "binary", file);
+                    Tool("/bin/chmod", "+a", "group:staff allow read", file);
+                    var acl = Tool("/bin/ls", "-le", file).Split('\n').Skip(1).ToArray();
+                    AtomicFile.WriteConfiguration(file, [1], true);
+                    if (acl.Length == 0 || !acl.SequenceEqual(Tool("/bin/ls", "-le", file).Split('\n').Skip(1)) ||
+                        Tool("/usr/bin/xattr", "-p", "com.skopka.fixture", file) != "binary")
+                        throw new Exception("macOS ACL or xattr mismatch");
+                }
+                Console.WriteLine("PASS: private creation, configuration uid/gid/mode, symlinks and metadata");
+            }
+
+            var hard = file + ".hard";
+            if (OperatingSystem.IsWindows() ? !CreateHardLinkW(hard, file, 0) : link(file, hard) != 0)
+                throw new Exception("Hard link fixture failed");
+            Rejected(() => AtomicFile.WriteConfiguration(file, [2], true));
+            Rejected(() => AtomicFile.Write(file, [2]));
+            if (File.ReadAllBytes(file)[0] != 1 || File.ReadAllBytes(hard)[0] != 1 ||
+                dir.GetFiles(".studio-*.tmp").Length != 0) throw new Exception("Link or staging cleanup failure");
+            Console.WriteLine("PASS: hard links, failed commits, no overwrite and staging cleanup");
+        }
+        finally { dir.Delete(true); }
+    }
+
+    internal static void LinuxKeyringThreads()
+    {
+        // Start all readers before the writer creates its first kernel keyring.
+        // A pool task may otherwise accidentally run on the writer's OS thread.
+        const int count = 6;
+        using var ready = new CountdownEvent(count);
+        using var start = new ManualResetEventSlim();
+        var sample = RandomNumberGenerator.GetBytes(32);
+        SessionKey shared = null!;
+        static Task Worker(Action action) => Task.Factory.StartNew(action,
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var readers = Enumerable.Range(0, count).Select(i => Worker(() =>
+        {
+            ready.Signal();
+            if (!start.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            // More than 200 short-lived keys in total exercises prompt unlinking.
+            for (int j = 0; j < 40; ++j)
+            {
+                var recovered = shared.Recover();
+                try
+                {
+                    if (!CryptographicOperations.FixedTimeEquals(sample, recovered))
+                        throw new Exception("Recovered the wrong session key");
+                }
+                finally { CryptographicOperations.ZeroMemory(recovered); }
+                var other = new byte[32];
+                other[0] = (byte)(i + 1);
+                other[1] = (byte)j;
+                using var independent = SessionKey.Protect(other, preferHardware: false);
+                if (!independent.Recover().SequenceEqual(other)) throw new Exception("Session key isolation");
+            }
+        })).ToArray();
+        try
+        {
+            if (!ready.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            Worker(() => shared = SessionKey.Protect(sample, preferHardware: false)).GetAwaiter().GetResult();
+            start.Set();
+            Task.WhenAll(readers).WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            Worker(shared.Dispose).GetAwaiter().GetResult();
+            try { shared.Recover(); throw new Exception("Disposed session key recovered"); }
+            catch (CryptographicException) { }
+            catch (ObjectDisposedException) { }
+            Console.WriteLine("PASS: Linux keyring across pre-existing threads, parallel sessions and cross-thread disposal");
+        }
+        finally
+        {
+            shared?.Dispose();
+            CryptographicOperations.ZeroMemory(sample);
+        }
+    }
+
     internal static void Check(string root)
     {
+        AtomicFiles();
         foreach (var backend in new[] { "hc_vault", "kms", "pgp", "key_groups", "azure_kv", "gcp_kms" })
         {
             var json = """{"sops":{"age":[{"recipient":"test"}],"mac":"test","BACKEND":[{}]}}""".Replace("BACKEND", backend);

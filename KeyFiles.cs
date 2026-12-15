@@ -34,7 +34,7 @@ internal sealed partial class StudioWindow
             Labeled(Ui.Text("Пароль файла ключа"), first), Labeled(Ui.Text("Повторите пароль"), repeat) } };
         var warning = Label(Ui.Text("Любой, у кого есть доступ к файлу, сможет использовать приватный ключ."));
         warning.IsVisible = false;
-        var error = Label(Ui.Text("Пароли должны совпадать."), 14);
+        var error = ErrorLabel(Ui.Text("Пароли должны совпадать."), 14);
         error.IsVisible = false;
         var save = new Button { Content = Ui.Text("Сохранить"), IsDefault = true, IsEnabled = false };
         save.Classes.Add("accent");
@@ -73,7 +73,7 @@ internal sealed partial class StudioWindow
         var save = SecretIcon("M10.5 2H13.5V12L17 8.5L19 10.5L12 17.5L5 10.5L7 8.5L10.5 12Z M3 15H5V20H19V15H21V22H3Z", title);
         save.Click += async (_, _) => await RunAction(async () =>
         {
-            status.Text = "";
+            SetStatus("");
             var password = isPrivate ? await KeyPassword() : "";
             if (password == null || !Allowed()) return;
             var stem = string.Concat(name().Trim().Split(Path.GetInvalidFileNameChars())).Trim('.');
@@ -100,7 +100,7 @@ internal sealed partial class StudioWindow
                 if (password.Length > 0) value = await SecretGenerator.ProtectPrivateKey(kind, value, password);
                 if (!Allowed()) return;
                 SecretGenerator.WriteKey(path, value, isPrivate);
-                status.Text = Ui.Text("Ключ сохранён в файл.");
+                SetStatus(Ui.Text("Ключ сохранён в файл."));
             }
             catch (InvalidDataException) { throw; }
             catch (Exception ex) when (ex is not OutOfMemoryException)

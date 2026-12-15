@@ -72,15 +72,14 @@ internal sealed class SecretDocument
     public async Task Save(string path, string json, Library library)
     {
         var temp = Path.Combine(Path.GetDirectoryName(Filename)!, ".skopka-" + Guid.NewGuid().ToString("N") + Path.GetExtension(Filename));
+        AtomicFile.Write(temp, await File.ReadAllBytesAsync(Filename), false);
         try
         {
-            File.Copy(Filename, temp);
             CheckVersion(temp);
             await SetAndVerify(temp, path, json, library);
-            var updated = SHA256.HashData(await File.ReadAllBytesAsync(temp));
-            CheckVersion(Filename);
-            File.Replace(temp, Filename, null);
-            fingerprint = updated;
+            var updated = await File.ReadAllBytesAsync(temp);
+            AtomicFile.WriteConfiguration(Filename, updated, true, () => CheckVersion(Filename));
+            fingerprint = SHA256.HashData(updated);
         }
         finally { File.Delete(temp); }
     }

@@ -180,7 +180,7 @@ internal sealed partial class StudioWindow
     {
         var dialog = PinWindow(title);
         dialog.Width = 520;
-        var error = Label("");
+        var error = ErrorLabel("");
         error.IsVisible = false;
         var deleting = expectedName != null;
         var submit = new Button { Content = submitLabel ?? Ui.Text(deleting ? "Удалить" : "Сохранить"), IsDefault = !deleting };
@@ -232,7 +232,7 @@ internal sealed partial class StudioWindow
         dialog.Opened += (_, _) => Dispatcher.UIThread.Post(() => focus.Focus(), DispatcherPriority.Input);
         pinDialog = dialog;
         try { return await dialog.ShowDialog<bool>(this); }
-        finally { pinDialog = null; status.Text = ""; }
+        finally { pinDialog = null; SetStatus(""); }
     }
 
     private static ComboBox ProjectChoice(StudioProject[] options, string selected)

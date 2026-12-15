@@ -48,7 +48,7 @@ internal sealed partial class StudioWindow
                             else if (kind == SecretKind.Ssh)
                                 draft = await Task.Run(() => new KeyDraft(SecretGenerator.Ssh(algorithm!), algorithm!));
                             else draft = new KeyDraft(await SecretGenerator.Age(), "X25519");
-                            if (draft == null) { status.Text = ""; return; }
+                            if (draft == null) { SetStatus(""); return; }
                         }
                         if (manager.IsOpen && !pendingSystemLock) open(kind, draft);
                     }
@@ -336,7 +336,7 @@ internal sealed partial class StudioWindow
         password.Click += async (_, _) => await RunAction(async () =>
         {
             var generated = await GeneratePassword(standalone: true);
-            status.Text = "";
+            SetStatus("");
             if (generated == null || !manager.IsOpen || pendingSystemLock) return;
             if (hasChanges?.Invoke() == true && !await ConfirmDiscard()) return;
             Edit(null, null, SecretKind.Login, null, generated);
@@ -389,7 +389,7 @@ internal sealed partial class StudioWindow
             details.Children.Clear();
             work.Offset = default;
             Layout();
-            status.Text = "";
+            SetStatus("");
         }
         void Display(SecretTitle? item)
         {
@@ -665,14 +665,14 @@ internal sealed partial class StudioWindow
             {
                 if (!await dialog.ShowDialog<bool>(this) || pendingSystemLock || !manager.IsOpen) return;
             }
-            finally { pinDialog = null; status.Text = ""; }
+            finally { pinDialog = null; SetStatus(""); }
             var deleting = erase.IsChecked == true && detach.IsChecked == true;
             if (deleting && !await ConfirmDiscard(message: Ui.Text("Безвозвратно удалить с диска все перечисленные файлы вместе с ключом?"),
                     title: Ui.Text("Удалить файлы с диска"))) return;
             var failed = manager.DeleteEntry(title.Id, detach.IsChecked == true, deleting ? files : []);
             ForgetConfigurationKey(title.Id, files, deleting ? files.Except(failed, FileComparison).ToArray() : []);
             PersonalSecrets();
-            if (failed.Length != 0) status.Text = Ui.Text("Ключ удалён. Не удалось удалить с диска:") + " " + string.Join(", ", failed);
+            if (failed.Length != 0) SetStatus(Ui.Text("Ключ удалён. Не удалось удалить с диска:") + " " + string.Join(", ", failed), error: true);
         });
         return button;
     }
@@ -711,7 +711,7 @@ internal sealed partial class StudioWindow
     {
         var clipboard = Clipboard ?? throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
         await secureClipboard.Copy(clipboard, text);
-        status.Text = Ui.Text("Значение скопировано.");
+        SetStatus(Ui.Text("Значение скопировано."));
     }
 
     private static Button CloseCardButton(Func<Task> close)
@@ -855,7 +855,7 @@ internal sealed partial class StudioWindow
                 var hint = Ui.Text(revealed ? "Скрыть" : "Показать") + " · " + field.Name;
                 AutomationProperties.SetName(show, hint);
                 ToolTip.SetTip(show, hint);
-                status.Text = "";
+                SetStatus("");
                 return Task.CompletedTask;
             });
             buttons.Children.Add(show);
@@ -939,7 +939,7 @@ internal sealed partial class StudioWindow
             Label(Ui.Text("Выбрать существующие")), search, new ScrollViewer { MaxHeight = 210, Content = choices },
             Pair(add, Pair(save, cancel), "1*,1.25*") } };
         pinDialog = dialog;
-        status.Text = "";
+        SetStatus("");
         try { if (!await dialog.ShowDialog<bool>(this) || pendingSystemLock || !manager.IsOpen) return; }
         finally { pinDialog = null; }
         if (start != null) { await start(); return; }

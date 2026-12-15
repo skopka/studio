@@ -40,7 +40,7 @@ internal sealed partial class StudioWindow
     {
         var dialog = PinWindow(title);
         AutomationProperties.SetName(password, prompt);
-        var error = Label("");
+        var error = ErrorLabel("");
         var submit = new Button { Content = confirm, IsDefault = true };
         submit.Classes.Add(destructive ? "danger" : "accent");
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
@@ -118,7 +118,7 @@ internal sealed partial class StudioWindow
 
     private async Task ChangeMasterPassword()
     {
-        if (!await ConfirmProtection()) { status.Text = ""; return; }
+        if (!await ConfirmProtection()) { SetStatus(""); return; }
         var next = MasterInput();
         var repeat = MasterInput();
         try
@@ -133,7 +133,7 @@ internal sealed partial class StudioWindow
                     Labeled(Ui.Text("Повторите новый пароль"), repeat)]);
             if (pendingSystemLock) return;
             Settings();
-            if (changed) status.Text = Ui.Text("Мастер-пароль изменён.");
+            if (changed) SetStatus(Ui.Text("Мастер-пароль изменён."));
         }
         finally { next.Text = repeat.Text = ""; }
     }
@@ -149,7 +149,7 @@ internal sealed partial class StudioWindow
             });
         if (pendingSystemLock) return;
         Settings();
-        if (saved) status.Text = enabled ? Ui.Text("Разблокировка секретов по PIN включена.") : Ui.Text("Разблокировка секретов по PIN отключена.");
+        if (saved) SetStatus(enabled ? Ui.Text("Разблокировка секретов по PIN включена.") : Ui.Text("Разблокировка секретов по PIN отключена."));
     }
 
     private static Grid PinDots(TextBox input, TextBlock heading)
@@ -180,7 +180,7 @@ internal sealed partial class StudioWindow
 
     private async Task SetupPin(bool change)
     {
-        if (!await ConfirmProtection()) { status.Text = ""; return; }
+        if (!await ConfirmProtection()) { SetStatus(""); return; }
         var dialog = PinWindow(change ? Ui.Text("Изменить PIN Studio") : Ui.Text("Включить PIN Studio"));
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
         dialog.Content = panel;
@@ -205,7 +205,7 @@ internal sealed partial class StudioWindow
         }
         four.IsCheckedChanged += (_, _) => { if (four.IsChecked == true) SetLength(4); };
         six.IsCheckedChanged += (_, _) => { if (six.IsChecked == true) SetLength(6); };
-        var error = Label("");
+        var error = ErrorLabel("");
         var next = new Button { Content = Ui.Text("Далее"), IsDefault = true, MinHeight = 38 };
         next.Classes.Add("accent");
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true, MinHeight = 38 };
@@ -252,8 +252,8 @@ internal sealed partial class StudioWindow
         try
         {
             var saved = await dialog.ShowDialog<bool>(this);
-            if (!pendingSystemLock && saved) { Settings(); status.Text = Ui.Text("PIN сохранён."); }
-            else status.Text = "";
+            if (!pendingSystemLock && saved) { Settings(); SetStatus(Ui.Text("PIN сохранён.")); }
+            else SetStatus("");
         }
         finally { first = null; input.Text = current.Text = ""; pinDialog = null; }
     }
@@ -293,7 +293,7 @@ internal sealed partial class StudioWindow
             if (pendingSystemLock) return;
             manager.UpdatePin(pin, pin, !enabled);
             Settings();
-            status.Text = Ui.Text(enabled ? "Windows Hello отключён." : "Windows Hello подключён.").Replace("Windows Hello", WindowsHello.Name);
+            SetStatus(Ui.Text(enabled ? "Windows Hello отключён." : "Windows Hello подключён.").Replace("Windows Hello", WindowsHello.Name));
         }, "accent"), CancelSettings()));
     }
 }

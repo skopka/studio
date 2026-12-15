@@ -112,7 +112,7 @@ internal sealed partial class StudioWindow
         }, DispatcherPriority.Input);
         pinDialog = dialog;
         try { return await dialog.ShowDialog<FileSelection?>(this); }
-        finally { pinDialog = null; status.Text = ""; }
+        finally { pinDialog = null; SetStatus(""); }
     }
 
     private async Task<bool> FileSettings(string file, string? detected, Guid selectedKey, bool sops)

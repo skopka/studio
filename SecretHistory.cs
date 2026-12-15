@@ -117,13 +117,13 @@ internal sealed partial class StudioWindow
         var restored = manager.RestoreRevision(title.Id, version.Id);
         if (fromAgent) ShowAgent();
         else PersonalSecrets(restored);
-        status.Text = Ui.Text("Версия восстановлена.");
+        SetStatus(Ui.Text("Версия восстановлена."));
     }
 
     private async Task ShowHistory(StackPanel panel, SecretTitle title, System.Action back, bool fromAgent)
     {
         if (!manager.IsOpen || pendingSystemLock) return;
-        status.Text = "";
+        SetStatus("");
         var versions = manager.History(title.Id);
         var dialog = PinWindow(Ui.Text("История изменений"));
         dialog.Width = 530;
@@ -170,7 +170,7 @@ internal sealed partial class StudioWindow
         returnButton.Click += async (_, _) => await RunAction(() =>
         {
             back();
-            status.Text = "";
+            SetStatus("");
             return Task.CompletedTask;
         });
         panel.Children.Add(returnButton);

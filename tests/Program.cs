@@ -5,6 +5,9 @@ using System.Text.Json;
 using Skopka.Studio;
 using Avalonia;
 
+if (args is ["--linux-keyring"] && OperatingSystem.IsLinux()) { SecurityTests.LinuxKeyringThreads(); return; }
+if (args is ["--atomic-files"]) { SecurityTests.AtomicFiles(); return; }
+if (args is ["--windows-acl"]) { SecurityTests.WindowsAcl(); return; }
 if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
 if (args is ["--folders"]) { FolderTests.Check(); return; }
 
@@ -91,6 +94,21 @@ try
     Console.WriteLine("PASS: installer download, trusted redirect, SHA-256, cleanup and overwrite refusal");
 }
 finally { downloadDir.Delete(true); }
+
+if (args is ["--verify-update-feed"])
+{
+    using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/skopka/studio/releases?per_page=30");
+    request.Headers.UserAgent.ParseAdd("Skopka-Studio/0.1.0");
+    using var result = await StudioUpdates.Client.SendAsync(request);
+    result.EnsureSuccessStatusCode();
+    using var feed = JsonDocument.Parse(await result.Content.ReadAsByteArrayAsync());
+    var installer = "Skopka-Studio-win-x64-Setup.exe";
+    var update = StudioUpdates.Select(feed.RootElement, "0.1.0-beta.1", installer);
+    var path = Path.Combine(AppContext.BaseDirectory, installer);
+    await StudioUpdates.Download(StudioUpdates.Client, update, path, default);
+    Console.WriteLine("PASS: verified GitHub installer " + update.Package);
+    return;
+}
 
 if (OperatingSystem.IsMacOS())
 {
@@ -273,6 +291,7 @@ Console.WriteLine("PASS: JSON5 syntax, source position, leading and trailing com
 var root = Directory.CreateTempSubdirectory("skopka-test-").FullName;
 try
 {
+    if (OperatingSystem.IsLinux()) SecurityTests.LinuxKeyringThreads();
     FolderTests.Check();
     SecurityTests.Check(root);
     void ExpectBusy()
@@ -720,7 +739,48 @@ try
         throw new Exception("Incorrect export scope or recursive export");
     var special = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Infra", "Ключ, \"А\""), "=test\n\n'пример, 🗝️\r\n")
         { Details = new SecretDetails { Note = "  text  ", Tags = "a, b", Expires = new DateOnly(2031, 1, 5) } }, []);
+    var recoveryFile = Path.Combine(root, "damaged.sops.json");
+    var backupFile = recoveryFile + ".bak";
+    byte[] damagedBytes = [0xef, 0xbb, 0xbf, 10, 13];
+    File.WriteAllBytes(recoveryFile, damagedBytes);
+    File.WriteAllText(backupFile, "existing");
+    try
+    {
+        StudioWindow.SaveRecovered(recoveryFile, backupFile, [1], damagedBytes, SHA256.HashData(damagedBytes));
+        throw new Exception("Recovery overwrote a backup");
+    }
+    catch (IOException) { }
+    if (!File.ReadAllBytes(recoveryFile).SequenceEqual(damagedBytes) || File.ReadAllText(backupFile) != "existing")
+        throw new Exception("Failed recovery damaged original or backup");
+    try
+    {
+        StudioWindow.SaveRecovered(recoveryFile, backupFile + ".new", [1], damagedBytes, SHA256.HashData([0]));
+        throw new Exception("Recovery overwrote an external change");
+    }
+    catch (IOException) { }
+    Console.WriteLine("PASS: backup collision and external change stop recovery");
+    static Configuration Damage(Configuration original, string address)
+    {
+        var node = original.Root.Route(address)!.Last();
+        var index = original.Text.IndexOf("data:", node.Start, node.End - node.Start, StringComparison.Ordinal) + 5;
+        if (index < 5) throw new Exception("Missing fixture ciphertext");
+        return new Configuration(original.Text[..index] + "!" + original.Text[(index + 1)..], syntax: original.Format);
+    }
     var transferKey = manager.AgeKeys.Single(t => manager.ReadValue(t.Id) == identity);
+    async Task TestRecovery(Configuration encrypted, string address)
+    {
+        var broken = Damage(encrypted, address);
+        var field = broken.Root.Route(address)!.Last();
+        var repaired = new Configuration(await manager.RecoverConfiguration(broken, transferKey.Id, field, "\"restored\""), syntax: broken.Format);
+        var target = repaired.Root.Route(address)!.Last();
+        if (!repaired.Encrypted(target) || repaired.Text.Contains("restored") ||
+            await manager.ReadConfiguration(repaired, transferKey.Id, target) != "\"restored\"")
+            throw new Exception("Recovery verification failed");
+        var expectedPlain = await manager.ReadConfiguration(encrypted, transferKey.Id);
+        var repairedPlain = await manager.ReadConfiguration(repaired, transferKey.Id);
+        if (expectedPlain.Replace("before", "restored") != repairedPlain) throw new Exception("Recovery changed siblings");
+        Console.WriteLine("PASS: recovery without clean copy " + broken.Format);
+    }
     foreach (var sampleConfig in new[] { "{\"db\":{\"host\":\"local\",\"password\":\"before\"},\"items\":[1,2]}",
         "db:\n  host: local\n  password: before\nitems: [1, 2]\n" })
     {
@@ -728,6 +788,14 @@ try
         var encryptedConfig = new Configuration(await manager.ProtectConfiguration(config, transferKey.Id, ["$.db.host"]));
         var hostField = encryptedConfig.Root.Route("db.host")!.Last();
         var pwField = encryptedConfig.Root.Route("db.password")!.Last();
+        await TestRecovery(encryptedConfig, "db.password");
+        var twice = Damage(Damage(encryptedConfig, "db.password"), "items.0");
+        try
+        {
+            await manager.RecoverConfiguration(twice, transferKey.Id, twice.Root.Route("db.password")!.Last(), "\"wrong\"");
+            throw new Exception("Second broken value accepted");
+        }
+        catch (InvalidOperationException) { }
         if (encryptedConfig.Encrypted(hostField) || !encryptedConfig.Encrypted(pwField) ||
             await manager.ReadConfiguration(encryptedConfig, transferKey.Id, pwField) != "\"before\"")
             throw new Exception("Mixed SOPS fields");
@@ -781,6 +849,7 @@ try
         var text = await manager.ProtectConfiguration(config, transferKey.Id, ["$." + prefix + "host"]);
         var enc = new Configuration(text);
         var pw = enc.Root.Route(prefix + "password")!.Last();
+        await TestRecovery(enc, prefix + "password");
         if (!enc.Sealed || enc.Format != config.Format || enc.Encrypted(enc.Root.Route(prefix + "host")!.Last()) ||
             !enc.Encrypted(pw) || await manager.ReadConfiguration(enc, transferKey.Id, pw) != "\"before\"")
             throw new Exception("Flat SOPS read");
@@ -982,6 +1051,14 @@ try
     var wrongKey = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Renamed", "Other age", SecretKind.Age),
         agePair.Private) { Details = new SecretDetails { PublicKey = agePair.Public } }, []);
     if (!doc.AgeRecipients.Contains(recipient) || manager.KeyCount != 2) throw new Exception("Missing recipient or key");
+    var wrongSource = Damage(new Configuration(File.ReadAllText(file)), "app.tokens.0");
+    try
+    {
+        await manager.RecoverConfiguration(wrongSource, wrongKey.Id, wrongSource.Root.Route("app.tokens.0")!.Last(), "\"new\"");
+        throw new Exception("Wrong recovery key accepted");
+    }
+    catch (InvalidDataException) { }
+    Console.WriteLine("PASS: incorrect recovery key rejected");
     try { manager.OpenFile(file, wrongKey.Id); throw new Exception("Wrong age recipient"); }
     catch (InvalidDataException) { }
     try { await manager.Reveal(doc, token, wrongKey.Id); throw new Exception("Other vault keys passed to SOPS"); }

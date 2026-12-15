@@ -127,7 +127,7 @@ internal sealed partial class Configuration
         {
             var cipher = Raw(item).Trim('"', '\'');
             if (cipher.EndsWith(",type:bool]")) return NodeType.Boolean;
-            return cipher.EndsWith(",type:str]") ? NodeType.String : NodeType.Number;
+            return cipher.EndsWith(",type:int]") || cipher.EndsWith(",type:float]") ? NodeType.Number : NodeType.String;
         }
         if (Format == "JSON5" && Raw(item).TrimStart('+', '-') is "NaN" or "Infinity") return NodeType.Number;
         return Data(item)?.GetValueKind() switch
@@ -144,6 +144,22 @@ internal sealed partial class Configuration
         if (decrypted != null)
             return FieldType(item) == NodeType.String ? JsonSerializer.Deserialize<string>(decrypted)! : decrypted;
         return FieldType(item) == NodeType.String ? Data(item)!.GetValue<string>() : Raw(item);
+    }
+
+    // A damaged ciphertext invalidates the document MAC. Recover only the selected
+    // scalar from a matching copy, then let SOPS authenticate it before replacement.
+    internal (Configuration Document, JsonItem Field)? ReplacementSource(JsonItem item, string candidate)
+    {
+        if (!Encrypted(item) || string.IsNullOrEmpty(candidate) || candidate == Text) return null;
+        try
+        {
+            var copy = new Configuration(candidate, syntax: Format);
+            if (!copy.Sealed || copy.Root.Route(Paths[item])?.Last() is not { } old || !copy.Encrypted(old) ||
+                !Text.AsSpan(0, item.Start).SequenceEqual(candidate.AsSpan(0, old.Start)) ||
+                !Text.AsSpan(item.End).SequenceEqual(candidate.AsSpan(old.End))) return null;
+            return (copy, old);
+        }
+        catch (JsonIssue) { return null; }
     }
 
     internal bool AllowsNull(JsonItem item) => !Flat && item.Shape == 0 && !Encrypted(item);
@@ -329,6 +345,40 @@ internal sealed partial class SecretManager
         var plain = doc.Sealed ? new Configuration(await ReadConfiguration(doc, key), syntax: doc.Format) : doc;
         var converted = new Configuration(plain.ConvertTo(target), syntax: target);
         return await ProtectConfiguration(converted, key, []);
+    }
+
+    internal async Task<string> RecoverConfiguration(Configuration doc, Guid key, JsonItem item, string value)
+    {
+        doc.RequireSops();
+        if (!doc.Encrypted(item)) throw Configuration.Ambiguous();
+        doc.RequireSingleRecipient(await Recipient(key));
+
+        // SOPS treats an empty scalar as empty even under encryption. Replace ONLY the
+        // damaged span, retaining its key/index, other ciphertext and original policy.
+        var placeholder = doc.Flat ? "" : "\"\"";
+        var masked = new Configuration(doc.Text[..item.Start] + placeholder + doc.Text[item.End..], syntax: doc.Format);
+        var path = Path.Combine(Path.GetTempPath(), $"studio-{Guid.NewGuid():N}.{doc.Extension}");
+        var probe = Guid.NewGuid().ToString("N");
+        AtomicFile.Write(path, Encoding.UTF8.GetBytes(masked.SopsText), false);
+        try
+        {
+            // Only this disposable probe skips the old document MAC. SOPS must still
+            // authenticate other ciphertext. Never pass the new secret to this command.
+            await SecretDocument.Run(["set", "--ignore-mac", "--value-stdin", path, doc.Arguments[item]],
+                SelectedKeys(key), JsonSerializer.Serialize(probe));
+            var rebuilt = new Configuration(await File.ReadAllTextAsync(path), syntax: doc.Format);
+            var leaves = rebuilt.Leaves(rebuilt.Root).ToDictionary(n => rebuilt.Arguments[n]);
+            var original = doc.Leaves(doc.Root).ToArray();
+            if (leaves.Count != original.Length || original.Any(n =>
+                !leaves.TryGetValue(doc.Arguments[n], out var other) || doc.Encrypted(n) != rebuilt.Encrypted(other)))
+                throw Configuration.Ambiguous();
+            var target = leaves[doc.Arguments[item]];
+            if (await ReadConfiguration(rebuilt, key, target) != JsonSerializer.Serialize(probe))
+                throw Configuration.Ambiguous();
+            // The real replacement uses normal MAC checking and verified decryption.
+            return await EditConfiguration(rebuilt, key, target, value);
+        }
+        finally { File.Delete(path); }
     }
 
     internal async Task<string> EditConfiguration(Configuration doc, Guid key, JsonItem item, string value)

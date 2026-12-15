@@ -600,10 +600,16 @@ public sealed class WindowsLockCheck : Application
                 source.Text = "{\n a: ]}"; await Task.Delay(350);
                 var gutter = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();
                 var jump = gutter.Marker;
+                if (jump.Content is not PathIcon { Foreground: ISolidColorBrush markerInk } ||
+                    markerInk.Color != Color.Parse(window.ActualThemeVariant == ThemeVariant.Dark ? "#FF928A" : "#B32630"))
+                    throw new Exception("Line diagnostic color");
                 if (!jump.IsEffectivelyVisible || ToolTip.GetTip(jump) is not string message ||
                     !message.StartsWith("Строка 2, столбец 5 · ")) throw new Exception("Missing line diagnostic");
                 jump.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); await Idle();
                 if (source.SelectedText != "]" || gutter.CurrentLine != 2) throw new Exception("Error jump");
+                if (!window.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                    t.Text == message && t.Classes.Contains("error") && t.IsEffectivelyVisible))
+                    throw new Exception("Missing full syntax error in workspace");
                 Preview("line-error");
                 searchPath.IsChecked = false;
                 searchBox.Text = "a:"; await Idle();
@@ -1035,10 +1041,77 @@ public sealed class WindowsLockCheck : Application
                 manager.Lock();
                 await ReopenDemo();
                 if (Active() == window) throw new Exception("Saved SOPS mode did not prompt");
+                Click("Отмена"); await Task.Delay(500);
+                if (!Named("Разблокировать").Classes.Contains("danger")) throw new Exception("Unlock style");
+                Field<CheckBox>("Поиск по пути").IsChecked = true;
+                Field<TextBox>("Поиск").Text = "database"; await Idle();
+                if (!Nav("Раскрыть · password").IsEffectivelyEnabled) throw new Exception("Locked eye disabled");
+                Navigate("Раскрыть · password"); await Idle();
+                if (Active() == window) throw new Exception("Missing unlock on group reveal");
+                Click("Отмена"); await Idle();
+                Field<TextBox>("Поиск").Text = "database.password"; await Idle();
+                if (!Nav("Изменить значение").IsEffectivelyEnabled) throw new Exception("Locked pencil disabled");
+                Navigate("Изменить значение"); await Idle();
+                if (Active() == window) throw new Exception("Missing unlock on pencil");
                 Active().GetVisualDescendants().OfType<TextBox>().Single().Text = "disposable test password";
                 Click("Открыть"); await Task.Delay(600);
                 if ((Field<ComboBox>("Ключ age").SelectedItem as SecretTitle)?.Id != demoKey.Id)
                     throw new Exception("Saved age key missing after reopening");
+                sopsTree = Field<TreeView>("Дерево ключей");
+                await WaitForSops();
+                var unlockedValue = Field<TextBox>("Значение JSON");
+                if (unlockedValue.IsReadOnly || unlockedValue.Text != "after") throw new Exception("Edit did not resume");
+                EditKey(Key.Escape); await Idle();
+                Field<CheckBox>("Дерево").IsChecked = false; await Idle();
+                var rawConfig = Field<TextBox>("JSON");
+                if (rawConfig.IsReadOnly) throw new Exception("Read-only SOPS source");
+                var healthy = rawConfig.Text!;
+                var cipherStart = healthy.IndexOf("data:", healthy.IndexOf("password:", StringComparison.Ordinal), StringComparison.Ordinal) + 5;
+                rawConfig.Focus();
+                rawConfig.Text = healthy[..cipherStart] + "!" + healthy[(cipherStart + 1)..];
+                await Task.Delay(450);
+                Click("Сохранить"); await WaitForSops();
+                if (File.ReadAllText(previewPath) != healthy || rawConfig.Text == healthy)
+                    throw new Exception("Invalid raw ciphertext committed or draft lost");
+                var bad = new Configuration(rawConfig.Text!, syntax: "YAML");
+                var badField = bad.Root.Route("database.password")!.Last();
+                if (bad.ReplacementSource(badField, healthy.Replace("sandbox1", "other")) != null)
+                    throw new Exception("Recovery allowed unrelated changes");
+                rawConfig.Text = healthy; await Task.Delay(350);
+                Navigate("Закрыть вкладку · demo.sops.yaml"); await Idle();
+                File.WriteAllText(previewPath, bad.Text, new System.Text.UTF8Encoding(true));
+                var damagedOriginal = File.ReadAllBytes(previewPath);
+                await ReopenDemo();
+                sopsTree = Field<TreeView>("Дерево ключей");
+                rawConfig = Field<TextBox>("JSON");
+                Field<CheckBox>("Поиск по пути").IsChecked = true;
+                Field<TextBox>("Поиск").Text = "database.password"; await Idle();
+                Navigate("Раскрыть"); await WaitForSops();
+                if (!window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible &&
+                    t.Text?.StartsWith("Не удалось расшифровать значение.") == true))
+                    throw new Exception("Missing field decryption error");
+                Navigate("Изменить значение"); await WaitForSops();
+                unlockedValue = Field<TextBox>("Значение JSON");
+                if (unlockedValue.IsReadOnly || unlockedValue.Text != "" || unlockedValue.PasswordChar == '\0')
+                    throw new Exception("Expected empty masked replacement");
+                unlockedValue.Text = "repaired"; await Idle();
+                EditKey(Key.Enter); await Idle();
+                if (Active().Title != "Восстановление значения") throw new Exception("No recovery warning");
+                Click("Отмена"); await Idle();
+                if (rawConfig.Text != bad.Text || !File.ReadAllBytes(previewPath).SequenceEqual(damagedOriginal))
+                    throw new Exception("Cancelled recovery changed data");
+                EditKey(Key.Enter); await Idle();
+                Click("Восстановить"); await WaitForSops();
+                var repaired = new Configuration(rawConfig.Text!, syntax: "YAML");
+                if (await manager.ReadConfiguration(repaired, demoKey.Id, repaired.Root.Route("database.password")!.Last()) != "\"repaired\"" ||
+                    rawConfig.Text.Contains("repaired") || !File.ReadAllBytes(previewPath).SequenceEqual(damagedOriginal))
+                    throw new Exception("SOPS field replacement or disk safety");
+                Click("Сохранить"); await WaitForSops();
+                var recoveryBackup = Directory.GetFiles(directory.FullName, "demo.sops.yaml.*.bak").Single();
+                if (!File.ReadAllBytes(recoveryBackup).SequenceEqual(damagedOriginal) || File.ReadAllText(previewPath) != repaired.Text)
+                    throw new Exception("Missing original recovery bytes or wrong output");
+                Field<CheckBox>("Дерево").IsChecked = true; await Idle();
+                Console.WriteLine("PASS: unlock on reveal/edit, editable source, inline failure and verified SOPS replacement");
                 Click("Настройки файла…"); await Idle();
                 Field<ComboBox>("Проект").SelectedIndex = 0; await Idle();
                 Click("Сохранить"); await Task.Delay(400);
@@ -1131,6 +1204,19 @@ public sealed class WindowsLockCheck : Application
                         duplicate.Foreground is not ISolidColorBrush red || red.Color.R <= red.Color.G)
                         throw new Exception("Wrong duplicate error position or color");
                     Preview("duplicate");
+                    var lockedVault = Path.Combine(directory.FullName, "vault.bin");
+                    var originalVault = File.ReadAllBytes(lockedVault);
+                    Field<TextBox>("Название записи").Text = "Locked vault test";
+                    using (File.OpenRead(lockedVault))
+                    {
+                        Click("Сохранить запись"); await Idle();
+                        if (!duplicate.IsEffectivelyVisible || !duplicate.Classes.Contains("error") ||
+                            duplicate.Text?.StartsWith("Не удалось сохранить запись.") != true ||
+                            Field<TextBox>("Токен / API-ключ").Text != "duplicate test" ||
+                            !File.ReadAllBytes(lockedVault).SequenceEqual(originalVault))
+                            throw new Exception("Save failure hidden, input lost or vault changed");
+                    }
+                    Console.WriteLine("PASS: locked vault save shows inline error and preserves draft and original");
                     Click("Отмена"); await Idle(); Click("Да"); await Idle();
                     manager.SelectProject(manager.Projects.Single(p => p.Name == "Work").Id);
                     Navigate("SSH-агент"); await Idle();
@@ -1391,11 +1477,16 @@ public sealed class WindowsLockCheck : Application
                 if (Field<TextBox>("Название").Text != "Laptop") throw new Exception("Mouse back failed");
                 await Follow("Родительские записи");
                 await Follow("Дочерние записи");
-                Navigate("Главная"); await Idle();
+                Navigate("Skopka Studio · Главная"); await Idle();
+                if (!window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Добро пожаловать в Skopka Studio"))
+                    throw new Exception("Logo did not open Home");
                 await MouseHistory(false);
                 if (Field<TextBox>("Название").Text != "Laptop") throw new Exception("Mouse section back failed");
                 Navigate("Изменить"); await Idle();
                 Field<TextBox>("Название записи").Text = "draft";
+                Navigate("Skopka Studio · Главная"); await Idle(); Click("Нет"); await Idle();
+                if (Field<TextBox>("Название записи").Text != "draft") throw new Exception("Lost draft on logo click");
+                Console.WriteLine("PASS: logo opens Home with history and discard confirmation");
                 await MouseHistory(false); Click("Нет"); await Idle();
                 if (Field<TextBox>("Название записи").Text != "draft") throw new Exception("Lost draft on mouse back");
                 await MouseHistory(false); Click("Да"); await Idle();
@@ -1437,20 +1528,61 @@ public sealed class WindowsLockCheck : Application
                 window.Width = 1500; await Task.Delay(150);
                 if (!rows.IsEffectivelyVisible) throw new Exception("Wide view lost list");
                 Navigate("Изменить"); await Idle();
-                Field<TextBox>("Название записи").Text = "draft name";
+                var draftName = Field<TextBox>("Название записи");
+                var draftPassword = Field<TextBox>("Пароль");
+                var savedPassword = manager.ReadValue(versionedId);
+                draftName.Text = "draft name";
+                draftPassword.Text = "unsaved test password";
                 if (!rows.IsEffectivelyEnabled) throw new Exception("Editor blocked list");
-                Field<TextBox>("Поиск записей").Text = "Lap"; await Idle();
+                var draftFilter = Field<TextBox>("Поиск записей");
+                draftFilter.Text = "Lap"; await Idle();
                 if (rows.ItemCount != 1 || Active() != window) throw new Exception("Filtering affected draft");
                 Preview("wide-draft");
-                rows.SelectedIndex = 0; await Idle();
-                Click("Нет"); await Idle();
-                if (Field<TextBox>("Название записи").Text != "draft name" || rows.SelectedItem != null)
-                    throw new Exception("Declining navigation lost draft");
-                Navigate("Закрыть карточку"); await Idle(); Click("Нет"); await Idle();
-                rows.SelectedIndex = 0; await Idle();
-                Click("Да"); await Idle();
-                if (Field<TextBox>("Название").Text != "Laptop" || manager.AllTitles.Any(t => t.Name == "draft name"))
+
+                async Task AnswerDiscard(string answer)
+                {
+                    await Idle();
+                    var prompt = Active();
+                    if (prompt == window || prompt.Title != "Несохранённые изменения")
+                        throw new Exception("Expected a discard confirmation");
+                    Click(answer);
+                    // A dispatcher pass alone does not guarantee completion of ShowDialog and RunAction.
+                    for (int i = 0; i < 100 && (prompt.IsVisible || !rows.IsEffectivelyEnabled); i++)
+                        await Task.Delay(20);
+                    await Idle();
+                    if (prompt.IsVisible || Active() != window || !rows.IsEffectivelyEnabled)
+                        throw new Exception("Discard confirmation did not finish");
+                }
+                void CheckDraft(string step, string expectedName)
+                {
+                    if (!draftName.IsAttachedToVisualTree() || !draftPassword.IsAttachedToVisualTree() ||
+                        Field<TextBox>("Название записи") != draftName || Field<TextBox>("Пароль") != draftPassword)
+                        throw new Exception(step + ": editor closed or replaced");
+                    if (draftName.Text != expectedName) throw new Exception(step + ": draft name changed");
+                    if (draftPassword.Text != "unsaved test password") throw new Exception(step + ": draft password changed");
+                    if (manager.ReadValue(versionedId) != savedPassword || manager.AllTitles.Any(t => t.Name == "draft name"))
+                        throw new Exception(step + ": draft unexpectedly persisted");
+                    if (draftFilter.Text != "Lap" || rows.ItemCount != 1) throw new Exception(step + ": filter changed");
+                    if (rows.SelectedItem != null || rows.SelectedIndex != -1)
+                        throw new Exception(step + ": editor intact, but a list row is selected");
+                }
+                rows.SelectedIndex = 0;
+                await AnswerDiscard("Нет");
+                CheckDraft("Declining navigation", "draft name");
+                Navigate("Закрыть карточку");
+                await AnswerDiscard("Нет");
+                CheckDraft("Declining close", "draft name");
+                draftName.Text = "GitLab";
+                rows.SelectedIndex = 0;
+                await AnswerDiscard("Нет");
+                CheckDraft("Declining navigation with only a password change", "GitLab");
+                draftName.Text = "draft name";
+                rows.SelectedIndex = 0;
+                await AnswerDiscard("Да");
+                if (Field<TextBox>("Название").Text != "Laptop" || manager.AllTitles.Any(t => t.Name == "draft name") ||
+                    manager.ReadValue(versionedId) != savedPassword)
                     throw new Exception("Switch did not discard draft");
+                Console.WriteLine("PASS: declined navigation and close keep the same editor, draft name, password, filter and selection");
                 Navigate("Закрыть карточку"); await Idle();
                 if (rows.SelectedItem != null || !rows.IsEffectivelyVisible || Field<TextBox>("Поиск записей").Text != "Lap")
                     throw new Exception("Wide close lost list state");
@@ -1602,11 +1734,36 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("Project changes lost on cancel");
                 Click("Сохранить"); await Idle();
                 if (Active() == window) throw new Exception("Duplicate project accepted");
+                var projectError = projectForm.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.Text == "Проект с таким названием уже существует.");
+                var projectTheme = projectForm.RequestedThemeVariant;
+                foreach (var (theme, color) in new[] { (ThemeVariant.Light, "#B32630"), (ThemeVariant.Dark, "#FF928A") })
+                {
+                    projectForm.RequestedThemeVariant = theme;
+                    await Idle();
+                    if (!projectError.IsEffectivelyVisible || projectError.Foreground is not ISolidColorBrush brush ||
+                        brush.Color != Color.Parse(color)) throw new Exception("Project error color " + theme);
+                }
+                projectForm.RequestedThemeVariant = projectTheme;
                 Field<TextBox>("Название проекта").Text = "Team";
                 Field<TextBox>("Описание").Text = "Shared project";
                 Field<Button>("Цвет #5595E8").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 Click("Сохранить"); await Idle();
                 if (manager.CurrentProject?.Id != Guid.Empty || original != Nav("Добавить запись")) throw new Exception("Project creation changed page");
+                var catalogPath = Path.Combine(directory.FullName, "projects.json");
+                var catalogBefore = File.ReadAllBytes(catalogPath);
+                using (File.OpenRead(catalogPath))
+                {
+                    await ChooseProjectItem("Team");
+                    if (Active() == window || !Active().GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                        t.IsEffectivelyVisible && t.Classes.Contains("error") &&
+                        t.Text?.StartsWith("Не удалось сохранить выбор проекта.") == true))
+                        throw new Exception("Project selection failure not shown");
+                    Click("Закрыть"); await Idle();
+                }
+                if (manager.CurrentProject?.Id != Guid.Empty || !catalogBefore.SequenceEqual(File.ReadAllBytes(catalogPath)))
+                    throw new Exception("Failed selection changed the active project");
+                Console.WriteLine("PASS: failed project switch shows an error and preserves the previous selection");
                 await ChooseProjectItem("Team");
                 if (manager.CurrentProject?.Color != "#5595E8") throw new Exception("Project creation failed");
                 Navigate("Мои секреты"); await Idle();

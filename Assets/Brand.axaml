@@ -144,6 +144,9 @@
   <Style Selector="TextBlock.error">
     <Setter Property="Foreground" Value="{DynamicResource ErrorInk}" />
   </Style>
+  <Style Selector="PathIcon.error">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorInk}" />
+  </Style>
   <Style Selector="TreeView.configuration TreeViewItem:selected /template/ Border#PART_LayoutRoot">
     <Setter Property="Background" Value="{DynamicResource Tint}" />
   </Style>

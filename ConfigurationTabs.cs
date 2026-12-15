@@ -128,6 +128,8 @@ internal sealed partial class StudioWindow
         public string Text = "", Query = "", Baseline = "";
         public string? Syntax, File;
         public byte[] Fingerprint = [];
+        public string? RecoveryOriginal;
+        public bool ReplacingSecret;
         public bool ByPath, Tree, Sops, RulesChanged, Unicode, Placeholder, FirstOpen, RequestUnlock;
         public int Layout, Caret;
         public Guid KeyId;
@@ -180,6 +182,8 @@ internal sealed partial class StudioWindow
         tab.RequestUnlock = tab.Sops = enabled;
         tab.File = file;
         tab.Fingerprint = SHA256.HashData(bytes);
+        tab.RecoveryOriginal = null;
+        tab.ReplacingSecret = false;
         tab.Text = tab.Baseline = text;
     }
 
@@ -252,7 +256,7 @@ internal sealed partial class StudioWindow
             AtomicFile.Write(Path.Combine(preferences, set.FileName), JsonSerializer.SerializeToUtf8Bytes(session));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { if (strict) throw; status.Text = Ui.Text("Не удалось сохранить список вкладок."); }
+        { if (strict) throw; SetStatus(Ui.Text("Не удалось сохранить список вкладок."), error: true); }
     }
 
     private Task ActivateTab(ConfigurationTab tab)

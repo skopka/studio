@@ -6,7 +6,7 @@ namespace Skopka.Studio;
 // Part of the local vault payload only. No draft data in Library, transfers or tab preferences.
 internal sealed record ConfigurationDraft(string Scope, string? File, string Text, byte[] Fingerprint,
     string? Syntax, bool Tree, bool Sops, bool RulesChanged, string[] OpenPaths, int Caret, string? Node,
-    string? Edit, bool Rename, int EditCaret, NodeType? EditType = null);
+    string? Edit, bool Rename, int EditCaret, NodeType? EditType = null, string? RecoveryOriginal = null, bool ReplacingSecret = false);
 
 internal sealed partial class Vault
 {
@@ -63,7 +63,7 @@ internal sealed partial class StudioWindow
         try { SaveDrafts(false); return true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException)
         {
-            status.Text = Ui.Text("Не удалось сохранить черновики. Сохраните изменения в файл.");
+            SetStatus(Ui.Text("Не удалось сохранить черновики. Сохраните изменения в файл."), error: true);
             return false;
         }
     }
@@ -104,7 +104,8 @@ internal sealed partial class StudioWindow
         {
             if (tab.Dirty || tab.Edit != null)
                 changes[tab.Id] = new(set.FileName, tab.File, tab.Text, tab.Fingerprint, tab.Syntax, tab.Tree,
-                    tab.Sops, tab.RulesChanged, tab.OpenPaths.ToArray(), tab.Caret, tab.Node, tab.Edit, tab.Rename, tab.EditCaret, tab.EditType);
+                    tab.Sops, tab.RulesChanged, tab.OpenPaths.ToArray(), tab.Caret, tab.Node, tab.Edit, tab.Rename, tab.EditCaret, tab.EditType,
+                    tab.RecoveryOriginal, tab.ReplacingSecret);
             else if (tab.Persisted) changes[tab.Id] = null;
         }
         // Isolate every workspace before either the vault or the tab index can fail.
@@ -127,7 +128,7 @@ internal sealed partial class StudioWindow
                 recovery[tab.Id] = manager.SealRecovery(saved);
                 tab.Protected = true;
                 tab.Text = tab.Baseline = "";
-                tab.Node = tab.Edit = null;
+                tab.Node = tab.Edit = tab.RecoveryOriginal = null;
                 tab.OpenPaths.Clear();
             }
         }
@@ -159,7 +160,7 @@ internal sealed partial class StudioWindow
         {
             Card(Label(Ui.Text("Зашифрованный черновик"), 20),
                 Label(Ui.Text("Разблокируйте хранилище, чтобы продолжить редактирование.")),
-                Action(Ui.Text("Разблокировать"), manager.ScreenLocked ? UnlockWithPin : OpenContainer, "accent"));
+                Action(Ui.Text("Разблокировать"), manager.ScreenLocked ? UnlockWithPin : OpenContainer, "danger"));
             return false;
         }
         if (tab.ReloadAfterUnlock && tab.File != null)
@@ -179,7 +180,7 @@ internal sealed partial class StudioWindow
             tab.File = null;
             tab.Fingerprint = [];
             tab.RulesChanged = false;
-            status.Text = Ui.Text("Черновик не найден в этом хранилище.");
+            SetStatus(Ui.Text("Черновик не найден в этом хранилище."), error: true);
             return true;
         }
         recovery.Remove(tab.Id);
@@ -196,6 +197,8 @@ internal sealed partial class StudioWindow
         tab.Edit = draft.Edit;
         tab.EditCaret = draft.EditCaret;
         tab.EditType = draft.EditType;
+        tab.RecoveryOriginal = draft.RecoveryOriginal;
+        tab.ReplacingSecret = draft.ReplacingSecret;
         tab.Rename = draft.Rename;
         tab.Restored = true;
         tab.Protected = tab.FirstOpen = tab.RequestUnlock = false;

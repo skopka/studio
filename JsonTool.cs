@@ -27,6 +27,20 @@ internal sealed partial class StudioWindow
     private Func<bool, Task>? saveConfiguration;
     private Func<Task<bool>>? finishConfigurationEdit;
 
+    internal static void SaveRecovered(string file, string backup, byte[] bytes, byte[] original, byte[]? expected)
+    {
+        void CheckOriginal()
+        {
+            if (expected != null && !SHA256.HashData(File.ReadAllBytes(file)).SequenceEqual(expected))
+                throw new IOException(Ui.Text("Файл изменился. Откройте его заново."));
+        }
+        CheckOriginal();
+        AtomicFile.Write(backup, original, false);
+        if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
+            throw new IOException(Ui.Text("Не удалось проверить резервную копию. Исходный файл сохранён."));
+        AtomicFile.WriteConfiguration(file, bytes, expected != null, CheckOriginal);
+    }
+
     private async Task ConfigurationTool()
     {
         ClearDocument();
@@ -96,7 +110,7 @@ internal sealed partial class StudioWindow
             else if (manager.Exists) await OpenContainer();
             else await CreateContainer(false);
         }
-        var unlock = Action(Ui.Text(manager.Exists ? "Разблокировать" : "Создать контейнер"), UnlockConfiguration);
+        var unlock = Action(Ui.Text(manager.Exists ? "Разблокировать" : "Создать контейнер"), UnlockConfiguration, manager.Exists ? "danger" : null);
         static Button Command(string name) => new() { Content = Ui.Text(name), MinHeight = 38 };
         var import = Command("Импорт ключа age…");
         var keyRow = new StackPanel { Spacing = 6, Children = { keys, import } };
@@ -148,8 +162,7 @@ internal sealed partial class StudioWindow
         var nodeTools = Row(addNode, duplicate, removeNode, close);
         nodeTools.Spacing = 2;
         var entries = new StackPanel { Spacing = 5 };
-        var fieldError = Label("", 14);
-        fieldError.Foreground = new SolidColorBrush(Color.Parse("#EE5555"));
+        var fieldError = ErrorLabel("", 14);
         fieldError.IsVisible = false;
         var editRow = FieldRow(field, value, fieldLock);
         var editingBlock = new StackPanel { Spacing = 4, Children = { editRow, fieldError } };
@@ -207,9 +220,14 @@ internal sealed partial class StudioWindow
         var backdrop = new Border { Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0)), IsVisible = false };
         var overlay = new ScrollViewer { Content = CardContent(draft), IsVisible = false, MaxWidth = 510,
             HorizontalAlignment = HorizontalAlignment.Right };
+        var diagnostic = ErrorLabel("", 14);
+        var syntaxError = new Button { Content = diagnostic, IsVisible = false, Margin = new Thickness(12, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+        syntaxError.Classes.Add("danger");
         var workspace = new Grid { Children = { content, backdrop, overlay } };
-        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Children = { tabs, workspace } };
+        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { tabs, workspace, syntaxError } };
         Grid.SetRow(workspace, 1);
+        Grid.SetRow(syntaxError, 2);
         body.Children.Add(page);
         work.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         void Resized(object? sender, SizeChangedEventArgs args) => page.Height = work.Bounds.Height;
@@ -222,6 +240,8 @@ internal sealed partial class StudioWindow
         status.PropertyChanged += UpdateStatus;
         work.SizeChanged += Resized;
         Configuration? document = null;
+        Configuration? beforeSourceEdit = null;
+        bool replacing = false;
         JsonItem? root = null, selected = null;
         string originalValue = "";
         bool revealed = false;
@@ -272,7 +292,7 @@ internal sealed partial class StudioWindow
             if (id != Guid.Empty)
             {
                 if (tab.KeyId != Guid.Empty) RememberKey(id);
-                else status.Text = Ui.Text("Ключ должен принадлежать этому проекту.");
+                else SetStatus(Ui.Text("Ключ должен принадлежать этому проекту."), error: true);
             }
             RefreshView();
         }
@@ -292,6 +312,7 @@ internal sealed partial class StudioWindow
             tab.EditCaret = editor.CaretIndex;
             if (tab.Edit != null && inlineChild != null && document != null) tab.Node = document.Paths[inlineChild];
             tab.EditType = value.IsReadOnly ? null : editType;
+            tab.ReplacingSecret = replacing && tab.Edit != null;
         };
         resetConfiguration = () =>
         {
@@ -304,7 +325,7 @@ internal sealed partial class StudioWindow
             tab.Unicode = unicode.IsChecked == true;
             tab.Layout = layout.SelectedIndex;
             parsing?.Cancel();
-            document = null;
+            document = beforeSourceEdit = null;
             entries.Children.Clear();
             outline.Items.Clear();
             value.Text = "";
@@ -340,6 +361,17 @@ internal sealed partial class StudioWindow
 
         Guid CurrentKey() => keys.SelectedItem is SecretTitle key ? key.Id :
             throw new InvalidOperationException(Ui.Text("Выберите ключ age"));
+        async Task<bool> EnsureKey()
+        {
+            if (document?.Sealed != true) return true;
+            var config = document;
+            await UnlockConfiguration();
+            if (pendingSystemLock || !manager.IsOpen || body != host || document != config) return false;
+            if (!tab.Sops) { tab.Sops = true; sops.IsChecked = true; RefreshView(); }
+            if (keys.SelectedItem is SecretTitle) return true;
+            SetStatus(Ui.Text("Выберите ключ age"), error: true);
+            return false;
+        }
         void RefreshView()
         {
             caption();
@@ -355,7 +387,7 @@ internal sealed partial class StudioWindow
             path.IsEnabled = byPath.IsEnabled = treeMode.IsEnabled = !Changed();
             keys.IsEnabled = !Changed() || sealedFile && keys.SelectedItem == null;
             sops.IsEnabled = (!sealedFile || !tab.Sops) && !Changed();
-            input.IsReadOnly = sealedFile || Changed();
+            input.IsReadOnly = Changed();
             treeFrame.IsVisible = tab.Tree;
             emptyTree.IsVisible = tab.Tree && string.IsNullOrWhiteSpace(input.Text);
             startFile.IsVisible = CurrentSyntax() is ".env" or "INI";
@@ -371,8 +403,8 @@ internal sealed partial class StudioWindow
             saveAs.IsEnabled = saveFile.IsEnabled = copy.IsEnabled = document != null;
             bool canEdit = !sealedFile || tab.Sops && keys.SelectedItem != null;
             rename.IsVisible = field.IsReadOnly && selected != null && document?.Parent(ActiveField()!)?.Shape == '{';
-            rename.IsEnabled = canEdit && value.IsReadOnly;
-            pencil.IsEnabled = canEdit && field.IsReadOnly && value.IsReadOnly;
+            rename.IsEnabled = value.IsReadOnly;
+            pencil.IsEnabled = field.IsReadOnly && value.IsReadOnly;
             kind.IsVisible = !value.IsReadOnly && document?.Flat == false;
             pencil.IsVisible = ActiveField()?.Shape == 0 && value.IsReadOnly;
             addNode.IsVisible = selected != null && (selected.Shape != 0 || selected != root);
@@ -384,7 +416,7 @@ internal sealed partial class StudioWindow
             foreach (var (button, _) in childLocks) button.IsEnabled = fieldLock.IsEnabled;
 
             reveal.IsVisible = ActiveField() is { } active && Masked(active);
-            reveal.IsEnabled = canEdit && field.IsReadOnly;
+            reveal.IsEnabled = field.IsReadOnly;
             reveal.Content = Glyph(revealed ? HiddenPath : EyePath);
             ToolTip.SetTip(reveal, Ui.Text(revealed ? "Скрыть" : "Раскрыть"));
             tools.IsVisible = !tab.Tree && layout.IsEnabled;
@@ -474,7 +506,7 @@ internal sealed partial class StudioWindow
                 }
                 if (tab.File != null) manager.SetSopsMode(tab.File, enabled);
                 DisplaySops(enabled);
-                status.Text = "";
+                SetStatus("");
             });
             sops.IsChecked = tab.Sops;
         };
@@ -486,7 +518,7 @@ internal sealed partial class StudioWindow
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {
                 Refresh(Guid.Empty);
-                status.Text = Ui.Text("Не удалось сохранить настройки файла.");
+                SetStatus(Ui.Text("Не удалось сохранить настройки файла."), error: true);
                 return;
             }
             tab.KeyId = chosen;
@@ -518,7 +550,7 @@ internal sealed partial class StudioWindow
             }
             finally { loading = false; }
             input.Focus();
-            status.Text = "";
+            SetStatus("");
         }
 
         async Task ChooseFile()
@@ -532,7 +564,7 @@ internal sealed partial class StudioWindow
                 ? await Pick(Ui.Text("Открыть файл…"), ["*.json", "*.json5", "*.yaml", "*.yml", "*.env", ".env", ".env.*", "*.ini"])
                 : choice.Path;
             if (file != null && !pendingSystemLock) await Load(file);
-            else status.Text = "";
+            else SetStatus("");
         }
 
         async Task ConvertDocument()
@@ -547,7 +579,7 @@ internal sealed partial class StudioWindow
             if (destination is ".env" or "INI")
                 warning += "\n\n" + Ui.Text("Значения станут строками. В .env части пути разделяются двойным подчёркиванием, в INI используются секции и точки.");
             if (tab.Sops) warning += "\n\n" + Ui.Text("Все поля результата будут зашифрованы. Исключения не переносятся.");
-            if (!await ConfirmDiscard(null, warning + "\n\n" + Ui.Text("Продолжить?"), config.Format + " → " + destination)) { status.Text = ""; return; }
+            if (!await ConfirmDiscard(null, warning + "\n\n" + Ui.Text("Продолжить?"), config.Format + " → " + destination)) { SetStatus(""); return; }
             var result = await manager.ConvertConfiguration(config, destination, tab.Sops ? CurrentKey() : Guid.Empty);
             if (pendingSystemLock) return;
             var checkedResult = new Configuration(result, syntax: destination);
@@ -559,7 +591,7 @@ internal sealed partial class StudioWindow
                 configurationTabs.Add(converted);
                 await ActivateTab(converted);
             }
-            status.Text = "";
+            SetStatus("");
         }
 
         async Task Load(string file)
@@ -572,12 +604,12 @@ internal sealed partial class StudioWindow
                 if (pendingSystemLock) return;
                 manager.RememberConfiguration(file);
                 if (existing != tab) await ActivateTab(existing);
-                else status.Text = "";
+                else SetStatus("");
                 return;
             }
             if (!tab.Empty)
             {
-                if (configurationTabs.Count >= TabLimit) { status.Text = Ui.Text("Открыто 10 вкладок. Закройте одну из них."); return; }
+                if (configurationTabs.Count >= TabLimit) { SetStatus(Ui.Text("Открыто 10 вкладок. Закройте одну из них.")); return; }
                 var next = new ConfigurationTab(++tabNumber);
                 await ReadConfigurationFile(next, file);
                 if (pendingSystemLock) return;
@@ -609,20 +641,38 @@ internal sealed partial class StudioWindow
             await Parse();
             loading = false;
             manager.RememberConfiguration(file);
-            status.Text = "";
+            SetStatus("");
             RefreshView();
         }
         void SetText(string text)
         {
             tab.Text = text;
             input.Text = text;
+            beforeSourceEdit = null;
             input.CaretIndex = 0;
         }
-        async Task<string> Output()
+        bool BaselineSealed()
+        {
+            try { return new Configuration(tab.Baseline, syntax: CurrentSyntax()).Sealed; }
+            catch (JsonIssue) { return false; }
+        }
+        async Task<string?> Output()
         {
             if (document == null || input.Text != document.Text || Changed())
                 throw new InvalidOperationException(Ui.Text("Завершите редактирование поля."));
-            if (!tab.Sops || document.Sealed && !tab.RulesChanged) return document.Text;
+            if (!document.Sealed && (beforeSourceEdit != null || tab.Baseline.Contains("sops", StringComparison.Ordinal) &&
+                tab.Baseline != document.Text && BaselineSealed()))
+                throw new InvalidDataException(Ui.Text("Повреждены метаданные SOPS. Восстановите их перед сохранением."));
+            if (document.Sealed && !tab.RulesChanged)
+            {
+                if (document.Text != tab.Baseline)
+                {
+                    if (!await EnsureKey()) return null;
+                    await manager.ReadConfiguration(document, CurrentKey());
+                }
+                return document.Text;
+            }
+            if (!tab.Sops) return document.Text;
             if (document.Sealed && !await ConfirmDiscard(null, Ui.Text("SOPS заменит правила шифрования для всего файла. Продолжить?"), Ui.Text("Шифровать")))
                 throw new InvalidOperationException(Ui.Text("Отмена"));
             var output = await manager.ProtectConfiguration(document, CurrentKey(), new(tab.OpenPaths));
@@ -634,9 +684,9 @@ internal sealed partial class StudioWindow
             if (!await FinishEdit()) return;
             // Ctrl+S can arrive before the debounced parser has processed the final keystroke.
             if (parsing != null || input.Text != jsonText) await Parse();
-            if (pendingSystemLock || document == null) { status.Text = ""; return; }
+            if (pendingSystemLock || document == null) { SetStatus(""); return; }
             var text = await Output();
-            if (pendingSystemLock) return;
+            if (pendingSystemLock || text == null) return;
             var file = tab.File;
             bool overwrite = !choose && file != null;
             if (!overwrite)
@@ -647,7 +697,7 @@ internal sealed partial class StudioWindow
                     SuggestedFileName = "config." + (tab.Sops ? "sops." : "") + ext,
                     FileTypeChoices = [new FilePickerFileType(document.Format) { Patterns = ext == "yaml" ? ["*.yaml","*.yml"] : ["*." + ext] }]
                 });
-                if (result == null || pendingSystemLock) { status.Text = ""; return; }
+                if (result == null || pendingSystemLock) { SetStatus(""); return; }
                 file = result;
                 if (File.Exists(file)) throw new IOException(Ui.Text("Файл уже существует. Выберите новое имя."));
             }
@@ -655,7 +705,21 @@ internal sealed partial class StudioWindow
                 throw new IOException(Ui.Text("Файл изменился на диске. Ваши правки остались во вкладке. Используйте «Сохранить как…»."));
             if (pendingSystemLock) return;
             var bytes = Encoding.UTF8.GetBytes(text);
-            AtomicFile.Write(file!, bytes, overwrite);
+            string? backup = null;
+            if (tab.RecoveryOriginal != null)
+            {
+                var original = overwrite ? File.ReadAllBytes(file!) : Encoding.UTF8.GetBytes(tab.RecoveryOriginal);
+                if (overwrite && !SHA256.HashData(original).SequenceEqual(tab.Fingerprint))
+                    throw new IOException(Ui.Text("Файл изменился. Откройте его заново."));
+                backup = $"{file}.{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bak";
+                SaveRecovered(file!, backup, bytes, original, overwrite ? tab.Fingerprint : null);
+                tab.RecoveryOriginal = null;
+            }
+            else AtomicFile.WriteConfiguration(file!, bytes, overwrite, overwrite ? () =>
+            {
+                if (!SHA256.HashData(File.ReadAllBytes(file!)).SequenceEqual(tab.Fingerprint))
+                    throw new IOException(Ui.Text("Файл изменился. Откройте его заново."));
+            } : null);
             tab.File = file;
             RemoveDraft(tab);
             RememberTabs();
@@ -663,6 +727,7 @@ internal sealed partial class StudioWindow
             ToolTip.SetTip(filename, file);
             tab.Fingerprint = SHA256.HashData(bytes);
             tab.Baseline = text;
+            beforeSourceEdit = null;
             tab.RulesChanged = false;
             tab.Text = text;
             caption();
@@ -676,17 +741,49 @@ internal sealed partial class StudioWindow
             }
             await Parse();
             if (!overwrite) { manager.RememberConfiguration(file!); Refresh(Guid.Empty); }
-            status.Text = Ui.Text("Файл сохранён.");
+            SetStatus(backup == null ? Ui.Text("Файл сохранён.") :
+                string.Format(Ui.Text("Файл восстановлен. Резервная копия: {0}"), backup));
         }
         copy.Click += async (_, _) => await RunAction(async () =>
         {
             if (!await FinishEdit()) return;
             if (Clipboard == null) throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
             var output = await Output();
+            if (output == null) return;
             if (!pendingSystemLock) await secureClipboard.Copy(Clipboard, output);
-            status.Text = Ui.Text("Значение скопировано.");
+            SetStatus(Ui.Text("Значение скопировано."));
         });
         bool Masked(JsonItem node) => document?.Encrypted(node) == true;
+        void ShowFieldError(string message)
+        {
+            fieldError.Text = message;
+            AlignError();
+            fieldError.IsVisible = true;
+            SetStatus("");
+        }
+        async Task<bool> ReadSecret(JsonItem item, Action<string> display)
+        {
+            var config = document;
+            if (config == null || !await EnsureKey()) return false;
+            try
+            {
+                var raw = await manager.ReadConfiguration(config, CurrentKey(), item);
+                if (pendingSystemLock || !manager.IsOpen || document != config || body != host) return false;
+                display(config.EditorValue(item, raw));
+                fieldError.IsVisible = false;
+                SetStatus("");
+                return true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException)
+            {
+                if (document == config && selected != null && !pendingSystemLock && manager.IsOpen && body == host)
+                {
+                    if (ActiveField() != item) Inspect(selected, item);
+                    ShowFieldError(Ui.Text("Не удалось расшифровать значение. Проверьте ключ и целостность файла. Для замены нажмите карандаш."));
+                }
+                return false;
+            }
+        }
         async Task Reveal()
         {
             var current = ActiveField()!;
@@ -698,12 +795,12 @@ internal sealed partial class StudioWindow
                 return;
             }
             if (revealed) { Inspect(selected!); return; }
-            var raw = await manager.ReadConfiguration(document!, CurrentKey(), current);
-            if (pendingSystemLock || ActiveField() != current) return;
-            value.Text = originalValue = document!.EditorValue(current, raw);
-            revealed = true;
-            RefreshView();
-            status.Text = "";
+            await ReadSecret(current, text =>
+            {
+                value.Text = originalValue = text;
+                revealed = true;
+                RefreshView();
+            });
         }
         async Task Restructure(JsonItem item, string? name, JsonItem? target = null, DropAt side = DropAt.Inside, NodeEdit? action = null)
         {
@@ -721,7 +818,7 @@ internal sealed partial class StudioWindow
                 tab.OpenPaths = change.Open;
                 tab.RulesChanged = dirty;
                 if (root?.Route(change.Path) is { } chain) ShowRoute(chain);
-                status.Text = Ui.Text("Изменения применены. Сохраните файл или скопируйте результат.");
+                SetStatus(Ui.Text("Изменения применены. Сохраните файл или скопируйте результат."));
             }
             catch (JsonIssue issue) { throw new InvalidDataException(issue.Message); }
         }
@@ -775,22 +872,39 @@ internal sealed partial class StudioWindow
             var current = ActiveField()!;
             var config = document!;
             if (!field.IsReadOnly) { await Restructure(current, field.Text ?? ""); return; }
-            var display = selected!;
+            var display = config.Paths[selected!];
             var updated = config.EncodeField(current, value.Text ?? "", editType);
-            var text = config.Sealed ? await manager.EditConfiguration(config, CurrentKey(), current, updated)
+            string text;
+            if (replacing)
+            {
+                if (!await ConfirmDiscard(message: Ui.Text("Нельзя подтвердить целостность исходного документа. Выбранное значение будет заменено, а SOPS пересчитает MAC. Удалённые поля и изменения открытых значений могут остаться незамеченными. Проверьте остальные данные. Перед сохранением Studio создаст резервную копию рядом с файлом."),
+                    title: Ui.Text("Восстановление значения"), discard: "Восстановить", keep: "Отмена")) return;
+                if (pendingSystemLock || !manager.IsOpen || document != config) return;
+                var recovery = config.ReplacementSource(current, beforeSourceEdit?.Text ?? "")
+                    ?? config.ReplacementSource(current, tab.Baseline);
+                if (recovery is { } copy)
+                {
+                    await manager.ReadConfiguration(copy.Document, CurrentKey(), copy.Field);
+                    if (pendingSystemLock) return;
+                    text = await manager.EditConfiguration(copy.Document, CurrentKey(), copy.Field, updated);
+                }
+                else text = await manager.RecoverConfiguration(config, CurrentKey(), current, updated);
+            }
+            else text = config.Sealed ? await manager.EditConfiguration(config, CurrentKey(), current, updated)
                 : config.Text[..current.Start] + updated + config.Text[current.End..];
             if (pendingSystemLock) return;
             Configuration check;
             try { check = new Configuration(text, syntax: config.Format); }
             catch (JsonIssue issue) { throw new InvalidDataException(issue.Message); }
             if (check.Root.Route(config.Paths[current])?.Last().Shape != 0) throw new InvalidDataException(Ui.Text("Проверьте значение поля."));
+            if (replacing) tab.RecoveryOriginal ??= config.Text;
             var savedRules = tab.OpenPaths.ToArray();
             var dirtyRules = tab.RulesChanged;
             SetText(text);
             await Parse();
             if (dirtyRules) { tab.OpenPaths = new(savedRules); tab.RulesChanged = true; }
-            if (root?.Route(config.Paths[display]) is { } chain) ShowRoute(chain);
-            status.Text = Ui.Text("Изменения применены. Сохраните файл или скопируйте результат.");
+            if (root?.Route(display) is { } chain) ShowRoute(chain);
+            SetStatus(Ui.Text("Изменения применены. Сохраните файл или скопируйте результат."));
         }
         void Highlight(int start, int end)
         {
@@ -805,6 +919,7 @@ internal sealed partial class StudioWindow
             input.Focus();
             Highlight(offset, Math.Min(offset + 1, jsonText.Length));
         }
+        syntaxError.Click += (_, _) => JumpToError();
         error.Click += (_, _) => JumpToError();
         lines.Marker.Click += (_, _) => JumpToError();
 
@@ -843,7 +958,7 @@ internal sealed partial class StudioWindow
                 link.Click += async (_, _) => await RunNavigation(() =>
                 {
                     if (root?.Route(address) is { } route) VisitNode(route[^1]);
-                    status.Text = "";
+                    SetStatus("");
                     return Task.CompletedTask;
                 });
                 breadcrumbs.Children.Add(link);
@@ -855,6 +970,7 @@ internal sealed partial class StudioWindow
             if (document == null) return;
             selected = node;
             inlineChild = childToEdit;
+            replacing = false;
             var active = childToEdit ?? node;
             headerSlot.Child = null;
             if (editingBlock.Parent is StackPanel previousRows) previousRows.Children.Remove(editingBlock);
@@ -901,9 +1017,6 @@ internal sealed partial class StudioWindow
                 bool visible = false;
                 AutomationProperties.SetName(preview, Ui.Text("Значение") + " · " + document.Paths[child]);
                 eye.IsVisible = Masked(child);
-                eye.IsEnabled = !document.Sealed || tab.Sops && keys.SelectedItem != null;
-                editName.IsEnabled = eye.IsEnabled;
-                go.IsEnabled = child.Shape != 0 || eye.IsEnabled;
                 Button trailing = go;
                 if (child.Shape == 0)
                 {
@@ -921,15 +1034,14 @@ internal sealed partial class StudioWindow
                 {
                     var config = document;
                     if (config == null || selected != node || !Masked(child)) return;
-                    var raw = visible ? config.Display(child) : await manager.ReadConfiguration(config, CurrentKey(), child);
-                    if (pendingSystemLock || !manager.IsOpen || document != config || selected != node) return;
+                    if (visible) preview.Text = config.Display(child);
+                    else if (!await ReadSecret(child, text => preview.Text = text)) return;
                     visible = !visible;
-                    preview.Text = visible ? config.EditorValue(child, raw) : raw;
                     eye.Content = Glyph(visible ? HiddenPath : EyePath);
                     var hint = Ui.Text(visible ? "Скрыть" : "Раскрыть") + " · " + child.Name;
                     ToolTip.SetTip(eye, hint);
                     AutomationProperties.SetName(eye, hint);
-                    status.Text = "";
+                    SetStatus("");
                 });
                 editName.HorizontalAlignment = HorizontalAlignment.Right;
                 editName.VerticalAlignment = VerticalAlignment.Center;
@@ -959,7 +1071,7 @@ internal sealed partial class StudioWindow
             var offset = inspector.Offset;
             Inspect(selected, target);
             inspector.Offset = offset;
-            if (renameChild) EditName();
+            if (renameChild) await EditName();
             else await EditValue();
         }
         async Task MoveValue(int step)
@@ -979,8 +1091,22 @@ internal sealed partial class StudioWindow
         async Task EditValue()
         {
             if (selected == null || document == null) return;
-            if (Masked(ActiveField()!) && !revealed) await Reveal();
-            if (pendingSystemLock) return;
+            var target = ActiveField()!;
+            if (!Masked(target) && !await EnsureKey() || ActiveField() != target) return;
+            if (Masked(target) && !revealed)
+            {
+                fieldError.IsVisible = false;
+                await Reveal();
+                if (pendingSystemLock || !manager.IsOpen || ActiveField() != target) return;
+                if (!revealed)
+                {
+                    if (!fieldError.IsVisible) return;
+                    replacing = true;
+                    value.PasswordChar = '●';
+                    value.Text = originalValue = "";
+                    ShowFieldError(Ui.Text("Введите новое значение. Остальные поля должны пройти проверку SOPS."));
+                }
+            }
             value.IsReadOnly = false;
             RefreshView();
             Dispatcher.UIThread.Post(() =>
@@ -990,17 +1116,17 @@ internal sealed partial class StudioWindow
                 value.SelectAll();
                 value.BringIntoView();
             }, DispatcherPriority.Input);
-            status.Text = "";
+            SetStatus("");
         }
         pencil.Click += async (_, _) => await RunAction(EditValue);
-        void EditName()
+        async Task EditName()
         {
-            if (Editing()) return;
+            if (Editing() || !await EnsureKey()) return;
             field.IsReadOnly = false;
             RefreshView();
             Dispatcher.UIThread.Post(() => { field.Focus(); field.SelectAll(); }, DispatcherPriority.Input);
         }
-        rename.Click += (_, _) => EditName();
+        rename.Click += async (_, _) => await RunAction(EditName);
 
         input.AddHandler(PointerReleasedEvent, (_, e) =>
         {
@@ -1059,14 +1185,14 @@ internal sealed partial class StudioWindow
                     try { ShowRoute(chain); }
                     finally { updatingTree = false; inspector.Offset = scroll; }
                 }
-                status.Text = Ui.Text("Изменения применены. Сохраните файл или скопируйте результат.");
+                SetStatus(Ui.Text("Изменения применены. Сохраните файл или скопируйте результат."));
                 return;
             }
             tab.OpenPaths = plan;
             tab.RulesChanged = plan.Count > 0;
             RefreshLocks();
             RefreshView();
-            status.Text = tab.RulesChanged ? Ui.Text("Правила будут применены при сохранении или копировании.") : "";
+            SetStatus(tab.RulesChanged ? Ui.Text("Правила будут применены при сохранении или копировании.") : "");
         }
         async Task CloseInspector()
         {
@@ -1172,7 +1298,7 @@ internal sealed partial class StudioWindow
                 outline.SelectedItem = null;
                 ResetNode();
             }
-            status.Text = "";
+            SetStatus("");
         };
 
         void Search(int step = 0)
@@ -1274,9 +1400,9 @@ internal sealed partial class StudioWindow
                     input.ClearSelection();
                     input.CaretIndex = 0;
                 }
-                status.Text = "";
+                SetStatus("");
             }
-            catch (JsonIssue issue) { status.Text = issue.Message; }
+            catch (JsonIssue issue) { SetStatus(issue.Message, error: true); }
             finally { settingText = false; }
         }
         layout.SelectionChanged += (_, _) => Render();
@@ -1284,11 +1410,12 @@ internal sealed partial class StudioWindow
         input.TextChanging += (_, _) =>
         {
             if (settingText) return;
+            if (!loading && document?.Sealed == true) beforeSourceEdit ??= document;
             if (input.IsFocused && !loading && tab.RulesChanged)
             {
                 tab.OpenPaths.Clear();
                 tab.RulesChanged = false;
-                status.Text = Ui.Text("После правки исходного текста шифруются все поля.");
+                SetStatus(Ui.Text("После правки исходного текста шифруются все поля."));
             }
             root = null;
             settingText = true;
@@ -1332,7 +1459,7 @@ internal sealed partial class StudioWindow
             SetText(text);
             await Parse();
             if (root != null) ShowRoute([root]);
-            status.Text = "";
+            SetStatus("");
         }
         startFile.Click += async (_, _) => await RunAction(() => StartTree(""));
         startObject.Click += async (_, _) => await RunAction(() => StartTree("{}"));
@@ -1352,7 +1479,7 @@ internal sealed partial class StudioWindow
             selection.Text = "";
             matches.Clear();
             match = 0;
-            error.IsVisible = false;
+            syntaxError.IsVisible = error.IsVisible = false;
             lines.SetError();
             hint.Text = "";
             try
@@ -1390,9 +1517,10 @@ internal sealed partial class StudioWindow
                 var (line, col) = issue.Position(source);
                 var message = string.Format(Ui.Text("Строка {0}, столбец {1} · {2}"), line, col, issue.Message);
                 lines.SetError(line, message);
-                error.Content = Label(string.Format(Ui.Text("Строка {0}, столбец {1}"), line, col), 13);
+                error.Content = ErrorLabel(string.Format(Ui.Text("Строка {0}, столбец {1}"), line, col), 13);
                 ToolTip.SetTip(error, message);
-                error.IsVisible = true;
+                diagnostic.Text = message;
+                syntaxError.IsVisible = error.IsVisible = true;
                 updatingTree = input.IsFocused;
                 try { Search(); }
                 finally { updatingTree = false; }
@@ -1416,7 +1544,7 @@ internal sealed partial class StudioWindow
             {
                 Inspect(selected!);
                 inspector.Offset = offset;
-                status.Text = "";
+                SetStatus("");
             }
             if (!Changed()) { Revert(); return true; }
             try
@@ -1433,7 +1561,7 @@ internal sealed partial class StudioWindow
                 fieldError.Text = ex is System.Text.Json.JsonException ? Ui.Text("Проверьте значение поля.") : ex.Message;
                 AlignError();
                 fieldError.IsVisible = true;
-                status.Text = "";
+                SetStatus("");
                 if (await ConfirmDiscard(message: fieldError.Text, title: Ui.Text("Неверный формат"),
                     discard: "Отменить правку", keep: "Продолжить редактирование"))
                 {
@@ -1484,7 +1612,7 @@ internal sealed partial class StudioWindow
                 var offset = inspector.Offset;
                 Inspect(selected);
                 inspector.Offset = offset;
-                status.Text = "";
+                SetStatus("");
                 return;
             }
             if (e.Source != value && e.Source != field) return;
@@ -1558,6 +1686,7 @@ internal sealed partial class StudioWindow
                     var editor = tab.Rename ? field : value;
                     if (!tab.Rename && tab.EditType is { } savedType && (uint)savedType < types.Length &&
                         !document.Flat && (savedType != NodeType.Null || selected != null && document.AllowsNull(selected))) SelectType(savedType);
+                    replacing = tab.ReplacingSecret && !tab.Rename && selected != null && Masked(selected);
                     editor.IsReadOnly = false;
                     editor.Text = tab.Edit;
                     editor.CaretIndex = Math.Min(tab.EditCaret, tab.Edit.Length);
@@ -1565,7 +1694,7 @@ internal sealed partial class StudioWindow
                     if (!tab.Rename && selected != null && Masked(selected))
                         value.PasswordChar = '●';
                     if (document.Sealed && keys.SelectedItem == null)
-                        status.Text = Ui.Text("Выберите ключ age");
+                        SetStatus(Ui.Text("Выберите ключ age"));
                     RefreshView();
                     editor.Focus();
                 }

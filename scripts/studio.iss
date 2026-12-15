@@ -7,6 +7,9 @@ AppPublisherURL=https://skopka.ru
 AppUpdatesURL=https://github.com/skopka/studio/releases
 DefaultDirName={localappdata}\Programs\Skopka Studio
 PrivilegesRequired=lowest
+ShowLanguageDialog=yes
+LanguageDetectionMethod=none
+UsePreviousLanguage=no
 ArchitecturesAllowed={#Architecture}
 ArchitecturesInstallIn64BitMode={#Architecture}
 WizardStyle=modern dynamic
@@ -30,6 +33,13 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "package-version.txt"; DestDir: "{app}"; DestName: "studio.install"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"
-Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks: desktopicon; Check: DesktopShortcutMissing
 [Run]
 Filename: "{app}\Skopka.Studio.exe"; Description: "{cm:LaunchProgram,Skopka Studio}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function DesktopShortcutMissing: Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{autodesktop}\Skopka Studio.lnk')) and
+            not FileExists(ExpandConstant('{commondesktop}\Skopka Studio.lnk'));
+end;

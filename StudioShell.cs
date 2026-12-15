@@ -45,7 +45,16 @@ internal sealed partial class StudioWindow
             VerticalContentAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center };
         modeButton.Classes.Add("footerTool");
-        var brand = Row(Mark(), brandName, historyBack);
+        Task GoHome() { Home(); return Task.CompletedTask; }
+        var logo = new Button { Content = Mark(), Padding = new Thickness(0), Width = 32, Height = 32 };
+        logo.Classes.Add("footerTool");
+        logo.Click += async (_, _) => await RunNavigation(GoHome);
+        sidebarLanguage.Add(() =>
+        {
+            ToolTip.SetTip(logo, Ui.Text("Главная"));
+            Avalonia.Automation.AutomationProperties.SetName(logo, "Skopka Studio · " + Ui.Text("Главная"));
+        });
+        var brand = Row(logo, brandName, historyBack);
         DockPanel.SetDock(brand, Dock.Top); side.Children.Add(brand);
         SetupTool(settingsNav, () => Ui.Text("Настройки"), "M10,2 H14 L14.7,4.6 L16.4,5.4 L18.8,4.2 L21.6,7 L20.3,9.4 L21,11 L23,11.6 V15 L20.6,15.7 L19.7,17.2 L20.8,19.5 L18,22 L15.6,20.7 L14,21.3 L13.4,23 H10 L9.3,20.7 L7.7,20 L5.3,21 L2.7,18.3 L4,15.9 L3.3,14 L1,13.4 V10 L3.6,9.3 L4.3,7.6 L3.3,5.3 L6,2.7 L8.3,4 L9.6,3.6 Z M12,7.5 A5,5 0 1 0 12,17.5 A5,5 0 1 0 12,7.5 Z", Settings);
         SetupTool(screenLock, () => Ui.Text("Заблокировать секреты"), LockIcon, () => LockStudio(false));
@@ -63,7 +72,7 @@ internal sealed partial class StudioWindow
         tools.HorizontalAlignment = HorizontalAlignment.Center;
         var footer = new StackPanel { Spacing = 8, Children = { editorToggle, tools, modeButton, credit } };
         DockPanel.SetDock(footer, Dock.Bottom); side.Children.Add(footer);
-        SetupNav(homeNav, () => Ui.Text("Главная"), HomeIcon, () => { Home(); return Task.CompletedTask; });
+        SetupNav(homeNav, () => Ui.Text("Главная"), HomeIcon, GoHome);
         SetupNav(sopsNav, () => Ui.Text("Конфигурация"), JsonIcon, ConfigurationTool);
         SetupNav(agentNav, () => Ui.Text("SSH-агент"), AgentIcon, AgentTool);
         SetupNav(secretsNav, () => Ui.Text("Мои секреты"), SecretsIcon, () => EnterSection(secretsNav));
@@ -177,9 +186,9 @@ internal sealed partial class StudioWindow
             mode = mode switch { SidebarMode.Expanded => SidebarMode.Hover, SidebarMode.Hover => SidebarMode.Compact, _ => SidebarMode.Expanded };
             UpdateModeButton();
             Layout();
-            try { Directory.CreateDirectory(preferences); File.WriteAllText(path, mode.ToString()); }
+            try { Directory.CreateDirectory(preferences); AtomicFile.WriteText(path, mode.ToString()); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { status.Text = Ui.Text("Режим панели изменён только для этого сеанса."); }
+            { SetStatus(Ui.Text("Режим панели изменён только для этого сеанса."), error: true); }
         };
         sidebarLanguage.Add(UpdateModeButton);
         UpdateModeButton();
@@ -485,10 +494,10 @@ internal sealed partial class StudioWindow
             try
             {
                 Directory.CreateDirectory(preferences);
-                File.WriteAllText(Path.Combine(preferences, "theme.txt"), selected ? "dark" : "light");
+                AtomicFile.WriteText(Path.Combine(preferences, "theme.txt"), selected ? "dark" : "light");
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            { status.Text = Ui.Text("Тема применена для этого сеанса."); }
+            { SetStatus(Ui.Text("Тема применена для этого сеанса."), error: true); }
         };
         var language = new ComboBox { ItemsSource = new[] { "Русский", "English" }, SelectedIndex = Ui.English ? 1 : 0 };
         Avalonia.Automation.AutomationProperties.SetName(language, Ui.Text("Язык"));
@@ -500,10 +509,10 @@ internal sealed partial class StudioWindow
             try
             {
                 Directory.CreateDirectory(preferences);
-                File.WriteAllText(Path.Combine(preferences, "language.txt"), Ui.English ? "en" : "ru");
+                AtomicFile.WriteText(Path.Combine(preferences, "language.txt"), Ui.English ? "en" : "ru");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { status.Text = Ui.Text("Язык изменён только для этого сеанса."); }
+            { SetStatus(Ui.Text("Язык изменён только для этого сеанса."), error: true); }
         };
         var wrap = new ToggleSwitch { IsChecked = wrapLines, OnContent = Ui.Text("Вкл."), OffContent = Ui.Text("Выкл.") };
         Avalonia.Automation.AutomationProperties.SetName(wrap, Ui.Text("Переносить строки"));
@@ -513,10 +522,10 @@ internal sealed partial class StudioWindow
             try
             {
                 Directory.CreateDirectory(preferences);
-                File.WriteAllText(WrapPreference, wrapLines ? "1" : "0");
+                AtomicFile.WriteText(WrapPreference, wrapLines ? "1" : "0");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { status.Text = Ui.Text("Перенос строк изменён только для этого сеанса."); }
+            { SetStatus(Ui.Text("Перенос строк изменён только для этого сеанса."), error: true); }
         };
         Card(Label(Ui.Text("Оформление"), 19), SettingRow(Ui.Text("Тема"), theme), SettingRow(Ui.Text("Язык"), language));
         var startup = new ComboBox
@@ -532,10 +541,10 @@ internal sealed partial class StudioWindow
             try
             {
                 Directory.CreateDirectory(preferences);
-                File.WriteAllText(RestoreTabsPreference, restoreTabs ? "1" : "0");
+                AtomicFile.WriteText(RestoreTabsPreference, restoreTabs ? "1" : "0");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { status.Text = Ui.Text("Настройка открытия вкладок изменена только для этого сеанса."); }
+            { SetStatus(Ui.Text("Настройка открытия вкладок изменена только для этого сеанса."), error: true); }
         };
         Card(Label(Ui.Text("Конфигурация"), 19),
             SettingRow(Ui.Text("При запуске открывать"), startup, Ui.Text("У каждого пространства свой список вкладок.")),
@@ -634,12 +643,12 @@ internal sealed partial class StudioWindow
         var opened = await ConfirmCredential(Ui.Text("Открыть контейнер"), Ui.Text("Мастер-пароль контейнера"),
             Ui.Text("Открыть"), MasterInput(), manager.Unlock);
         if (opened && !pendingSystemLock) AfterAuthentication();
-        else status.Text = "";
+        else SetStatus("");
     }
 
     private async Task CreateContainer(bool replace)
     {
-        if (!await ConfirmProtection()) { status.Text = ""; return; }
+        if (!await ConfirmProtection()) { SetStatus(""); return; }
         var repeat = MasterInput();
         var repeatLabel = Ui.Text("Повторите пароль");
         Avalonia.Automation.AutomationProperties.SetName(repeat, repeatLabel);
@@ -666,7 +675,7 @@ internal sealed partial class StudioWindow
                 }, replace ? Ui.Text("Все секреты и ключи age будут удалены. Проекты и пути в projects.json сохранятся. Если старый контейнер ещё не открывали в этой версии, сначала откройте его для переноса проектов.") : null,
                 destructive: replace, fields: fields, confirmation: replace ? consent : null);
             if (created && !pendingSystemLock) AfterAuthentication();
-            else status.Text = "";
+            else SetStatus("");
         }
         finally { repeat.Text = ""; }
     }

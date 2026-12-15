@@ -62,7 +62,7 @@ internal sealed partial class StudioWindow
         preview.TextWrapping = TextWrapping.Wrap;
         preview.MaxHeight = 110;
         AutomationProperties.SetName(preview, Ui.Text("Пароль"));
-        var error = Label(Ui.Text("Выберите хотя бы одну группу символов."), 14);
+        var error = ErrorLabel(Ui.Text("Выберите хотя бы одну группу символов."), 14);
         var apply = new Button { Content = Ui.Text(standalone ? "Создать новую запись" : "Применить"), IsDefault = true };
         apply.Classes.Add("accent");
         var again = SecretIcon(GeneratePath, Ui.Text("Сгенерировать ещё"));
@@ -77,9 +77,9 @@ internal sealed partial class StudioWindow
             {
                 var clipboard = dialog.Clipboard ?? throw new InvalidOperationException();
                 await secureClipboard.Copy(clipboard, preview.Text);
-                notice.Text = Ui.Text("Значение скопировано.");
+                SetMessage(notice, Ui.Text("Значение скопировано."));
             }
-            catch (Exception) { notice.Text = Ui.Text("Системный буфер обмена недоступен."); }
+            catch (Exception) { SetMessage(notice, Ui.Text("Системный буфер обмена недоступен."), error: true); }
             notice.IsVisible = true;
         };
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
@@ -194,12 +194,12 @@ internal sealed partial class StudioWindow
             if (type == SecretKind.Login)
             {
                 var password = await GeneratePassword();
-                if (password == null || !manager.IsOpen || pendingSystemLock) { status.Text = ""; return; }
+                if (password == null || !manager.IsOpen || pendingSystemLock) { SetStatus(""); return; }
                 secret.Text = password;
             }
             else secret.Text = SecretGenerator.Token();
             secret.RevealPassword = false;
-            status.Text = Ui.Text("Значение создано. Сохраните запись.");
+            SetStatus(Ui.Text("Значение создано. Сохраните запись."));
         }
         var inlineGenerate = SecretIcon(GeneratePath, Ui.Text("Сгенерировать"));
         inlineGenerate.Click += async (_, _) => await RunAction(Generate);
@@ -263,22 +263,37 @@ internal sealed partial class StudioWindow
             hasChanges = null;
             secret.Text = passphrase.Text = privateNote.Text = "";
         }
-        var saveError = Label("", 14);
-        Paint(saveError, TextBlock.ForegroundProperty, "DangerInk");
+        var saveError = ErrorLabel("", 14);
         saveError.IsVisible = false;
         void Save()
         {
             saveError.IsVisible = false;
-            try { SaveEntry(); }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException)
+            SecretTitle saved;
+            try { saved = SaveEntry(); }
+            catch (Exception ex)
             {
-                saveError.Text = ex.Message;
+                saveError.Text = ex switch
+                {
+                    InvalidOperationException or InvalidDataException => ex.Message,
+                    UnauthorizedAccessException => Ui.Text("Не удалось сохранить запись. Проверьте права на запись в папку хранилища."),
+                    IOException when OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 32 or 33 =>
+                        Ui.Text("Не удалось сохранить запись. Файл занят другой программой. Закройте её и повторите попытку."),
+                    IOException => Ui.Text("Не удалось сохранить запись.") + " " + ex.Message,
+                    System.Security.Cryptography.CryptographicException => Ui.Text("Не удалось зашифровать запись. Проверьте доступ к хранилищу."),
+                    _ => Ui.Text("Не удалось сохранить запись.")
+                };
                 saveError.IsVisible = true;
-                status.Text = "";
+                SetStatus("");
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => saveError.BringIntoView(), Avalonia.Threading.DispatcherPriority.Loaded);
+                return;
             }
+            Clear();
+            if (manager.CurrentProject is { } active && !active.Entries.Contains(saved.Id))
+                manager.SelectProject(saved.Project.Length == 0 ? Guid.Empty : manager.Projects.Single(p => p.Named(saved.Project)).Id);
+            (onSaved ?? PersonalSecrets)(saved);
+            SetStatus(Ui.Text("Запись сохранена."));
         }
-        void SaveEntry()
+        SecretTitle SaveEntry()
         {
             DateOnly? expiry = null;
             if (!string.IsNullOrWhiteSpace(expires.Text))
@@ -311,12 +326,7 @@ internal sealed partial class StudioWindow
                 PrivateNote = Input(privateNote, SecretField.PrivateNote, clearNote.IsChecked == true)
             };
             Guid[] links = current != null ? manager.Related(current.Id) : parent == null ? [] : [parent.Id];
-            var saved = manager.SaveEntry(entry, links, newAsChild, folderId: (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty);
-            Clear();
-            if (manager.CurrentProject is { } active && !active.Entries.Contains(saved.Id))
-                manager.SelectProject(saved.Project.Length == 0 ? Guid.Empty : manager.Projects.Single(p => p.Named(saved.Project)).Id);
-            (onSaved ?? PersonalSecrets)(saved);
-            status.Text = Ui.Text("Запись сохранена.");
+            return manager.SaveEntry(entry, links, newAsChild, folderId: (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty);
         }
         Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проект"), project), folderRow,
             Labeled(Ui.Text("Действует до"), expires), tags,

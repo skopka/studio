@@ -12,7 +12,6 @@ internal sealed class SessionKey : IDisposable
     private LinuxTpm? linuxTpm;
     private MacSecurity? mac;
     private int linuxKey;
-    private const int ProcessKeyring = -2;
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static RSACng CreateWindowsSessionKey()
@@ -97,10 +96,7 @@ internal sealed class SessionKey : IDisposable
                     catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { }
                     if (result.linuxTpm != null) return result;
                 }
-                // Restrict access before placing any actual secret in the kernel key.
-                result.linuxKey = add_key("user", "skopka-" + Guid.NewGuid().ToString("N"), new byte[1], 1, ProcessKeyring);
-                if (result.linuxKey < 0 || keyctl_setperm(result.linuxKey, 0x3f000000) < 0 ||
-                    keyctl_update(result.linuxKey, key, (nuint)key.Length) < 0) throw new CryptographicException();
+                result.linuxKey = LinuxKeyring.Store(key);
             }
             else if (OperatingSystem.IsMacOS())
                 result.mac = MacSecurity.Wrap(key, preferHardware, out result.wrapped);
@@ -124,7 +120,7 @@ internal sealed class SessionKey : IDisposable
                 if (!CryptUnprotectMemory(key, (uint)key.Length, 0)) throw new CryptographicException();
             }
             else if (mac != null) mac.Recover(wrapped!, key);
-            else if (keyctl_read(linuxKey, key, (nuint)key.Length) != key.Length) throw new CryptographicException();
+            else LinuxKeyring.Read(Volatile.Read(ref linuxKey), key);
             return key;
         }
         catch { CryptographicOperations.ZeroMemory(key); throw; }
@@ -136,14 +132,10 @@ internal sealed class SessionKey : IDisposable
         linuxTpm?.Dispose();
         hardwareKey?.Dispose();
         if (wrapped != null) CryptographicOperations.ZeroMemory(wrapped);
-        if (linuxKey > 0) { keyctl_revoke(linuxKey); linuxKey = 0; }
+        var id = Interlocked.Exchange(ref linuxKey, 0);
+        if (id > 0) LinuxKeyring.Remove(id);
     }
 
     [DllImport("crypt32.dll")] private static extern bool CryptProtectMemory([In, Out] byte[] data, uint length, uint flags);
     [DllImport("crypt32.dll")] private static extern bool CryptUnprotectMemory([In, Out] byte[] data, uint length, uint flags);
-    [DllImport("libkeyutils.so.1")] private static extern int add_key(string type, string description, byte[] payload, nuint length, int keyring);
-    [DllImport("libkeyutils.so.1")] private static extern nint keyctl_setperm(int key, uint permissions);
-    [DllImport("libkeyutils.so.1")] private static extern nint keyctl_update(int key, byte[] payload, nuint length);
-    [DllImport("libkeyutils.so.1")] private static extern nint keyctl_read(int key, [Out] byte[] payload, nuint length);
-    [DllImport("libkeyutils.so.1")] private static extern nint keyctl_revoke(int key);
 }

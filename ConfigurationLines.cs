@@ -70,7 +70,7 @@ internal sealed class ConfigurationLines : Grid
         Width = 16, Height = 16, Padding = default, IsVisible = false,
         HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
         VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
-        Content = new PathIcon { Width = 14, Height = 14, Foreground = new SolidColorBrush(Color.Parse("#F05454")),
+        Content = new PathIcon { Width = 14, Height = 14, Classes = { "error" },
             Data = StreamGeometry.Parse("M12 1 A11 11 0 1 1 12 23 A11 11 0 1 1 12 1 Z M10.5 5 H13.5 V14 H10.5 Z M10.5 16 H13.5 V19 H10.5 Z") }
     };
 

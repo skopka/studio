@@ -49,9 +49,9 @@ internal sealed partial class StudioWindow
                 idleMinutes = minutes;
                 lastActivity = Environment.TickCount64;
                 button.Content = option.Header;
-                try { Directory.CreateDirectory(preferences); File.WriteAllText(Path.Combine(preferences, "idle-minutes.txt"), minutes.ToString()); }
+                try { Directory.CreateDirectory(preferences); AtomicFile.WriteText(Path.Combine(preferences, "idle-minutes.txt"), minutes.ToString()); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { status.Text = Ui.Text("Не удалось сохранить таймер блокировки."); }
+                { SetStatus(Ui.Text("Не удалось сохранить таймер блокировки."), error: true); }
             };
             menu.Items.Add(option);
         }
@@ -94,7 +94,7 @@ internal sealed partial class StudioWindow
         ClearDocument();
         AfterAuthentication();
         if (Content is Control shell) shell.IsVisible = true;
-        if (warning != null) status.Text = warning;
+        if (warning != null) SetStatus(warning, error: true);
     }
 
     private void AfterAuthentication()
@@ -107,7 +107,7 @@ internal sealed partial class StudioWindow
             RefreshSessionActions();
             RefreshProjects();
             refreshConfiguration(Guid.Empty);
-            status.Text = "";
+            SetStatus("");
         }
         else Container();
     }
@@ -119,7 +119,7 @@ internal sealed partial class StudioWindow
             pin => manager.UpdatePin(pin, null), Ui.Text("Быстрая разблокировка Studio и секретов по PIN будет отключена."), true);
         if (pendingSystemLock) return;
         Settings();
-        if (saved) status.Text = Ui.Text("PIN отключён.");
+        if (saved) SetStatus(Ui.Text("PIN отключён."));
     }
 
     private Button CancelSettings() => Action(Ui.Text("Отмена"), () => { Settings(); return Task.CompletedTask; });
@@ -139,7 +139,7 @@ internal sealed partial class StudioWindow
         dots.IsHitTestVisible = false;
         pin.Opacity = 0;
         var entry = new Grid { Height = 48, Children = { pin, dots } };
-        var error = Label("");
+        var error = ErrorLabel("");
         error.TextAlignment = Avalonia.Media.TextAlignment.Center;
         error.IsVisible = false;
         var master = new Button { Content = Ui.Text("Ввести мастер-пароль") };
@@ -207,15 +207,15 @@ internal sealed partial class StudioWindow
         {
             var verified = await manager.ResumeWithHello(TryGetPlatformHandle()?.Handle ?? 0);
             if (pendingSystemLock) return;
-            if (!verified) { status.Text = Ui.Text("Введите PIN Studio."); return; }
+            if (!verified) { SetStatus(Ui.Text("Введите PIN Studio.")); return; }
         }
         if (manager.IsOpen) AfterAuthentication();
         else if (!manager.ScreenLocked)
         {
             AfterAuthentication();
-            status.Text = recoveryFailure ?? Ui.Text("Пять неверных попыток. Введите мастер-пароль.");
+            SetStatus(recoveryFailure ?? Ui.Text("Пять неверных попыток. Введите мастер-пароль."), error: true);
         }
-        else status.Text = "";
+        else SetStatus("");
     }
 
     private void WatchSystemSession()
@@ -232,9 +232,9 @@ internal sealed partial class StudioWindow
             var stop = new CancellationTokenSource();
             Opened += async (_, _) =>
             {
-                if (!LinuxSession.DisableDumps()) status.Text = Ui.Text("Не удалось отключить дампы памяти.");
+                if (!LinuxSession.DisableDumps()) SetStatus(Ui.Text("Не удалось отключить дампы памяти."), error: true);
                 await LinuxSession.Watch(OnComputerLocked,
-                    () => status.Text = Ui.Text("Автоблокировка Linux недоступна. Блокируйте секреты вручную."), stop.Token);
+                    () => SetStatus(Ui.Text("Автоблокировка Linux недоступна. Блокируйте секреты вручную."), error: true), stop.Token);
             };
             Closed += (_, _) => stop.Cancel();
             return;
@@ -245,7 +245,7 @@ internal sealed partial class StudioWindow
             var handle = TryGetPlatformHandle()?.Handle ?? 0;
             if (handle == 0 || !WTSRegisterSessionNotification(handle, 0))
             {
-                status.Text = Ui.Text("Уведомления Windows недоступны. Блокируйте Studio вручную.");
+                SetStatus(Ui.Text("Уведомления Windows недоступны. Блокируйте Studio вручную."), error: true);
                 return;
             }
             notificationWindow = handle;

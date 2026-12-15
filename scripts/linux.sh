@@ -32,7 +32,7 @@ cp "$work/age/LICENSE" "$app/age-LICENSE.txt"
 cp docs/distribution.md LICENSE "$app/"
 cp -R licenses "$app/licenses"
 python3 scripts/verify-package.py "$app" "$rid"
-for binary in Skopka.Studio libskopka-tpm2.so sops age; do
+for binary in Skopka.Studio libskopka-tpm2.so libstudio-files.so sops age; do
   case "$cpu" in
     amd64) readelf -h "$app/$binary" | grep -q 'X86-64' ;;
     arm64) readelf -h "$app/$binary" | grep -q 'AArch64' ;;

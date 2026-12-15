@@ -71,6 +71,10 @@ internal static class Ui
         "Восстановить привязки и связи совпавших записей" => "Restore memberships and links for matching entries",
         "Всего записей для экспорта: {0}" => "Total entries to export: {0}",
         "Поддерживаются только локальные ключи age." => "Only local age keys are supported.",
+        "Не удалось сохранить права или атрибуты файла. Исходный файл не изменён." =>
+            "Could not preserve file permissions or attributes. The original file is unchanged.",
+        "У файла есть дополнительные потоки данных. Сохраните изменения в новый файл." =>
+            "The file has additional data streams. Save your changes to a new file.",
         "Нельзя заменять ссылку." => "Cannot replace a symbolic link.",
         "Введите PIN и нажмите Enter" => "Enter your PIN and press Enter",
         "Не удалось сохранить права доступа к файлу." => "Cannot preserve file permissions.",
@@ -231,6 +235,17 @@ internal static class Ui
         "Из «Моих секретов»" => "From My secrets",
         "Выбранного ключа age нет среди получателей файла." => "The selected age key is not a recipient of this file.",
         "Ключ age" => "age key",
+        "Не удалось расшифровать значение. Проверьте ключ и целостность файла. Для замены нажмите карандаш." =>
+            "Could not decrypt this value. Check the key and file integrity. Click the pencil to replace it.",
+        "Введите новое значение. Остальные поля должны пройти проверку SOPS." =>
+            "Enter a new value. The other fields must pass SOPS verification.",
+        "Нельзя подтвердить целостность исходного документа. Выбранное значение будет заменено, а SOPS пересчитает MAC. Удалённые поля и изменения открытых значений могут остаться незамеченными. Проверьте остальные данные. Перед сохранением Studio создаст резервную копию рядом с файлом." =>
+            "The original document could not be authenticated. SOPS will replace the selected value and recalculate the MAC. Deleted fields and changes to unencrypted values may go undetected. Review the remaining data. Studio will create a backup next to the file before saving.",
+        "Не удалось проверить резервную копию. Исходный файл сохранён." => "Could not verify the backup. The original file is unchanged.",
+        "Файл восстановлен. Резервная копия: {0}" => "File recovered. Backup: {0}",
+        "Повреждены метаданные SOPS. Восстановите их перед сохранением." =>
+            "SOPS metadata is damaged. Restore it before saving.",
+        "Восстановление значения" => "Recover value",
         "Выберите ключ age" => "Select an age key",
         "Нет ключей age в этом проекте" => "No age keys in this project",
         "1. Ключ age" => "1. age key",
@@ -289,6 +304,13 @@ internal static class Ui
         "Закрыть контейнер · вход по мастер-паролю" => "Close the vault · unlock with master password",
         "Заменить существующий контейнер пустым" => "Replace the existing vault with an empty one",
         "Записи" => "Entries",
+        "Не удалось сохранить запись." => "Could not save the entry.",
+        "Не удалось сохранить запись. Проверьте права на запись в папку хранилища." =>
+            "Could not save the entry. Check write permissions for the vault folder.",
+        "Не удалось сохранить запись. Файл занят другой программой. Закройте её и повторите попытку." =>
+            "Could not save the entry. Another program is using the file. Close it and try again.",
+        "Не удалось зашифровать запись. Проверьте доступ к хранилищу." =>
+            "Could not encrypt the entry. Check access to the vault.",
         "Запись сохранена." => "Entry saved.",
         "Значение" => "Value",
         "Сохранить черновики" => "Save drafts",
