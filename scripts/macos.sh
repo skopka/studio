@@ -76,9 +76,14 @@ for entry in "$bin/"*; do
       if ! codesign --force --sign - "$entry" 2>"$work/sign.log"; then
         cat "$work/sign.log" >&2
         grep -q 'timestamps differ' "$work/sign.log" || exit 1
-        pack="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.netcore.app.runtime.$rid/${STUDIO_MAC_RUNTIME:-10.0.16}/runtimes/$rid/native/$leaf"
-        cmp "$entry" "$pack"
-        xcrun codesign_allocate -i "$pack" -r -o "$work/restaged.dylib"
+        test "$rid" = osx-arm64 && test "${STUDIO_MAC_RUNTIME:-10.0.16}" = 10.0.16 || exit 1
+        # A failed codesign can already have changed the staged file. Re-extract
+        # from the pinned NuGet archive instead of relying on its current contents.
+        package="microsoft.netcore.app.runtime.$rid"
+        pack="${NUGET_PACKAGES:-$HOME/.nuget/packages}/$package/10.0.16/$package.10.0.16.nupkg"
+        echo "b5abaf56d9c784e9e07571b513cd2c5ad51cfb637c745320e915e4096805386f  $pack" | shasum -a 256 -c -
+        unzip -p "$pack" "runtimes/$rid/native/$leaf" > "$work/$leaf"
+        xcrun codesign_allocate -i "$work/$leaf" -r -o "$work/restaged.dylib"
         chmod 755 "$work/restaged.dylib"
         codesign --sign - "$work/restaged.dylib"
         mv "$work/restaged.dylib" "$entry"
