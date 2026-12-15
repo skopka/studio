@@ -1,0 +1,118 @@
+name: macOS ARM64 native tests
+on:
+  workflow_run:
+    workflows: [macOS packages]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful macOS package run ID on main (from the Actions URL)
+        required: true
+        type: string
+      runner:
+        description: Apple Silicon runner
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PACKAGE_RUN: ${{ github.event.workflow_run.id || inputs.run_id }}
+  ARM_ARTIFACT: Skopka-Studio-arm64-on-intel
+
+jobs:
+  package:
+    # Resolve the source before requesting a scarce Apple Silicon runner.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Identify the trusted ARM64 package
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE_RUN" =~ ^[0-9]+$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN"
+          sha=$(gh api "$endpoint" | jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/macos.yml" and .event == "workflow_dispatch"
+              and .head_repository.full_name == $repo and .head_branch == "main"
+              and .conclusion == "success") | .head_sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          artifacts=$(gh api "$endpoint/artifacts")
+          if jq -e --arg name "$ARM_ARTIFACT" 'any(.artifacts[]; .name == $name and (.expired | not))' <<<"$artifacts" >/dev/null; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "Testing package run $PACKAGE_RUN at $sha"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "::error::This run has no available ARM64 package."
+            exit 1
+          else
+            echo "No ARM64 package in this run. Skipping native tests."
+          fi
+
+  native:
+    needs: package
+    if: needs.package.outputs.sha != ''
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.package.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PACKAGE_RUN }}
+          name: ${{ env.ARM_ARTIFACT }}
+          path: ${{ runner.temp }}/packages
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Verify the packaged app on Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          version=$(tr -d '\r\n' < scripts/package-version.txt)
+          zip=Skopka-Studio-osx-arm64-Portable.zip
+          (
+            cd "$RUNNER_TEMP/packages/dist/$version"
+            shasum -a 256 -c "$zip.sha256"
+            ditto -x -k "$zip" "$RUNNER_TEMP/portable"
+          )
+          app="$RUNNER_TEMP/portable/Skopka Studio.app"
+          bin="$app/Contents/MacOS"
+          codesign --verify "$app"
+          lipo "$bin/Skopka.Studio" -verify_arch arm64
+          python3 scripts/verify-package.py "$bin" osx-arm64
+          echo "APP_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run native smoke tests with the bundled tools
+        run: |
+          set -euo pipefail
+          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+          out="$RUNNER_TEMP/tests"
+          dotnet build tests/Skopka.Smoke.csproj -c Release -o "$out"
+          for tool in sops age age-keygen age-plugin-batchpass; do
+            cp -L "$APP_BIN/$tool" "$out/"
+          done
+          # Keep Unix socket paths under Darwin's sockaddr_un limit.
+          test_tmp=$(mktemp -d /tmp/skopka.XXXXXXXX)
+          TMPDIR="$test_tmp/" PATH="$out:$PATH" dotnet "$out/Skopka.Smoke.dll"
+      - name: Launch the downloaded portable app
+        run: |
+          set -euo pipefail
+          "$APP_BIN/Skopka.Studio" &
+          pid=$!
+          sleep 8
+          kill -0 "$pid"
+          kill -TERM "$pid"
+          wait "$pid" || [[ $? == 143 ]]

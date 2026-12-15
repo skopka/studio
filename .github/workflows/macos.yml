@@ -1,16 +1,14 @@
-name: macOS
+name: macOS packages
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Build both architectures or select one macOS runner
+        description: Build both packages or select one target on Intel
         type: choice
         default: both
         options:
           - both
-          - macos-15
           - macos-15-intel
-          - macos-26
           - arm64-on-intel
 permissions:
   contents: read
@@ -19,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.runner == 'both' && '["macos-15","macos-15-intel"]' || format('["{0}"]', inputs.runner)) }}
-    runs-on: ${{ matrix.runner == 'arm64-on-intel' && 'macos-15-intel' || matrix.runner }}
+        runner: ${{ fromJSON(inputs.runner == 'both' && '["arm64-on-intel","macos-15-intel"]' || format('["{0}"]', inputs.runner)) }}
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
