@@ -21,7 +21,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.405
+      - run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+      - name: Pin audited self-contained runtime
+        shell: bash
+        run: echo "RuntimeFrameworkVersion=10.0.16" >> "$GITHUB_ENV"
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
