@@ -23,7 +23,8 @@ jobs:
         with:
           dotnet-version: 10.0.405
       - run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
-      - name: Pin audited self-contained runtime
+      - name: Pin audited self-contained runtime on Linux
+        if: runner.os == 'Linux'
         shell: bash
         run: echo "RuntimeFrameworkVersion=10.0.16" >> "$GITHUB_ENV"
       - if: runner.os == 'Windows'
