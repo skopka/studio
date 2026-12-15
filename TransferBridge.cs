@@ -10,22 +10,46 @@ namespace Skopka.Studio;
 
 internal static partial class TransferFormats
 {
-    internal static void WriteKeePass(string path, ProjectSecret[] entries, string? password)
+    internal static void WriteKeePass(string path, VaultArchive archive, string? password)
     {
+        var entries = archive.Secrets;
         if (entries.Length == 0 || string.IsNullOrEmpty(password)) throw VaultArchive.Invalid();
         if (File.Exists(path)) throw new IOException(Ui.Text("Файл уже существует. Выберите новое имя."));
         using var db = Kp.KdbxDatabase.Create(password);
         db.RootGroup.Name = "Skopka Studio";
-        var groups = new Dictionary<string, Kp.Group> { [""] = db.RootGroup };
+        var groups = new Dictionary<Guid, Kp.Group>();
+        foreach (var project in archive.Projects)
+        {
+            var group = new Kp.Group { Name = project.Name };
+            db.RootGroup.AddGroup(group);
+            groups.Add(project.Id, group);
+        }
+        var folders = new Dictionary<Guid, Kp.Group>();
+        var children = archive.Folders.ToLookup(f => (f.ProjectId, f.ParentId));
+        void AddFolders(Guid projectId, Guid? parent, Kp.Group target, int depth)
+        {
+            foreach (var folder in children[(projectId, parent)])
+            {
+                if (depth > 64) throw VaultArchive.Invalid();
+                var group = new Kp.Group { Name = folder.Name };
+                target.AddGroup(group);
+                folders.Add(folder.Id, group);
+                AddFolders(projectId, folder.Id, group, depth + 1);
+            }
+        }
+        foreach (var project in archive.Projects) AddFolders(project.Id, null, groups[project.Id], 1);
+        if (folders.Count != archive.Folders.Length) throw VaultArchive.Invalid();
+        var index = new FolderIndex(archive.Folders);
+        var byEntry = Library.ByEntry(archive.Projects);
         foreach (var secret in entries)
         {
             var r = ToRow(secret);
-            if (!groups.TryGetValue(r["project"], out var group))
-            {
-                group = new Kp.Group { Name = r["project"] };
-                groups.Add(group.Name, group);
-                db.RootGroup.AddGroup(group);
-            }
+            var memberships = byEntry[secret.Title.Id];
+            var project = memberships.FirstOrDefault(p => p.Id == secret.Title.PrimaryProject)
+                ?? memberships.FirstOrDefault(p => p.Named(secret.Title.Project))
+                ?? memberships.FirstOrDefault();
+            var folderId = project == null ? null : index.FolderFor(project.Id, secret.Title.Id);
+            var group = folderId is Guid folder ? folders[folder] : project == null ? db.RootGroup : groups[project.Id];
             var e = new Kp.Entry
             {
                 Uuid = secret.Title.Id, Title = r["name"], UserName = r["login"], Password = r["value"],
@@ -46,23 +70,26 @@ internal static partial class TransferFormats
         finally { File.Delete(temp); }
     }
 
-    internal static ProjectSecret[] ReadKeePass(string path, string? password, CancellationToken token)
+    internal sealed record KeePassGroup(string Name, ProjectSecret[] Entries, KeePassGroup[] Groups);
+
+    internal static KeePassGroup ReadKeePass(string path, string? password, CancellationToken token)
     {
         try
         {
             if (password == null) throw VaultArchive.Invalid();
             using var db = Kp.KdbxDatabase.OpenWithPassword(path, password, null, token);
-            var results = new List<ProjectSecret>();
-            void ReadGroup(Kp.Group group, string project, int depth)
+            int entries = 0, groups = 0;
+            KeePassGroup ReadGroup(Kp.Group group, int depth)
             {
                 token.ThrowIfCancellationRequested();
-                if (depth > 64) throw VaultArchive.Invalid();
-                if (group.Uuid == db.Metadata.RecycleBinUuid) return;
+                if (depth > 65 || ++groups > 100001) throw VaultArchive.Invalid();
+                var results = new List<ProjectSecret>();
                 foreach (var e in group.Entries)
                 {
+                    token.ThrowIfCancellationRequested();
                     bool note = e.Password.Length == 0;
                     var row = new Row {
-                        ["id"] = e.Uuid.ToString(), ["name"] = e.Title, ["project"] = project,
+                        ["id"] = e.Uuid.ToString(), ["name"] = e.Title, ["project"] = "",
                         ["login"] = e.UserName, ["value"] = note ? e.Notes : e.Password,
                         ["url"] = e.Url, ["note"] = note ? "" : e.Notes, ["tags"] = e.Tags
                     };
@@ -71,14 +98,14 @@ internal static partial class TransferFormats
                             row.TryAdd(key[7..], field.Value);
                     row.TryAdd("kind", note ? "Note" : "Login");
                     results.Add(FromRow(row));
-                    if (results.Count > 50000) throw VaultArchive.Invalid();
+                    if (++entries > 50000) throw VaultArchive.Invalid();
                 }
-                foreach (var child in group.Groups)
-                    ReadGroup(child, project.Length == 0 ? child.Name : project + " / " + child.Name, depth + 1);
+                return new(group.Name, results.ToArray(), group.Groups.Where(g => g.Uuid != db.Metadata.RecycleBinUuid)
+                    .Select(g => ReadGroup(g, depth + 1)).ToArray());
             }
-            ReadGroup(db.RootGroup, "", 0);
-            if (results.Count == 0) throw VaultArchive.Invalid();
-            return results.ToArray();
+            var root = ReadGroup(db.RootGroup, 0);
+            if (entries == 0) throw VaultArchive.Invalid();
+            return root;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

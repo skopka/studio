@@ -179,12 +179,14 @@ internal sealed partial class StudioWindow
     private int secretPageSize = 20;
     private int secretSortColumn;
     private bool secretDescending;
+    private bool secretTreeView;
 
     private void PersonalSecrets(SecretTitle? selected = null)
     {
         Page(Ui.Text("Мои секреты"), selected?.Id);
         LimitPageWidth(1820);
         var catalog = manager.AllTitles;
+        var folderIndex = new FolderIndex(manager.Folders);
         var projects = manager.Projects;
         var links = manager.EntryLinks;
         var memberships = Library.ByEntry(projects);
@@ -195,11 +197,14 @@ internal sealed partial class StudioWindow
         AutomationProperties.SetName(related, Ui.Text("Включая связанные"));
         ToolTip.SetTip(related, Ui.Text("Добавить связанные записи из других проектов (один уровень)"));
         var starred = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Center };
-        var search = new TextBox { Watermark = Ui.Text("Поиск по названию, проекту или тегу") };
+        var search = new TextBox { Watermark = Ui.Text("Поиск по названию, папке, проекту или тегу") };
         AutomationProperties.SetName(search, Ui.Text("Поиск записей"));
         var list = new ListBox { MaxHeight = 210 };
         list.Classes.Add("records");
         AutomationProperties.SetName(list, Ui.Text("Записи"));
+        var tree = new TreeView { MaxHeight = 500 };
+        tree.Classes.Add("configuration");
+        AutomationProperties.SetName(tree, Ui.Text("Дерево секретов"));
         var empty = Label("");
         var details = new StackPanel { Spacing = 12 };
         var right = new ScrollViewer { Content = CardContent(details), VerticalAlignment = VerticalAlignment.Top };
@@ -211,7 +216,8 @@ internal sealed partial class StudioWindow
         var export = SecretIcon(ExportIcon, Ui.Text("Экспорт"));
         var password = SecretIcon(GeneratePath, Ui.Text("Генератор паролей"));
         var add = SecretIcon("M10.5 2H13.5V10.5H22V13.5H13.5V22H10.5V13.5H2V10.5H10.5Z", Ui.Text("Добавить запись"));
-        var toolbar = Row(import, export, password, add);
+        var newFolder = SecretIcon(AddFolderGlyph, Ui.Text("Новая папка"));
+        var toolbar = Row(import, export, password, newFolder, add);
         toolbar.VerticalAlignment = VerticalAlignment.Center;
         var title = body.Children[0];
         body.Children.RemoveAt(0);
@@ -219,7 +225,11 @@ internal sealed partial class StudioWindow
         heading.HorizontalAlignment = HorizontalAlignment.Left;
         body.Children.Add(heading);
         AutomationProperties.SetName(starred, Ui.Text("Избранное"));
-        left.Children.Add(Pair(search, starred, "*,Auto"));
+        var tableView = SecretIcon("M2 3H22V21H2Z M4 8V12H9V8Z M11 8V12H20V8Z M4 14V19H9V14Z M11 14V19H20V14Z", Ui.Text("Таблица"));
+        var treeView = SecretIcon("M2 2H10V8H7V11H14V9H22V15H14V13H7V18H14V16H22V22H14V20H5V8H2Z", Ui.Text("Дерево"));
+        var views = Row(tableView, treeView);
+        views.Spacing = 2;
+        left.Children.Add(Pair(search, Row(starred, views), "*,Auto"));
         var tagIndex = manager.TagIndex;
         var chosenTags = new HashSet<string>(SecretTags.Comparer);
         var activeTags = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -229,7 +239,7 @@ internal sealed partial class StudioWindow
         if (active != null) chosenProjects.Add(active.Id);
         string ProjectName(SecretTitle item) => memberships[item.Id].FirstOrDefault(p => chosenProjects.Contains(p.Id))?.Name
             ?? (item.Project.Length == 0 ? unassigned.Name : item.Project);
-        var colors = projects.ToDictionary(p => p.Name, p => p.Color, StringComparer.OrdinalIgnoreCase);
+        var byName = projects.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         int page = 0;
         var size = new ComboBox { ItemsSource = new[] { 20, 50, 100 }, SelectedItem = secretPageSize, MinWidth = 78 };
         AutomationProperties.SetName(size, Ui.Text("Записей на странице"));
@@ -247,6 +257,20 @@ internal sealed partial class StudioWindow
         var headers = new[] { Ui.Text("Название"), Ui.Text("Проект"), Ui.Text("Тип"), Ui.Text("Теги") };
         var header = ColumnGrid();
         header.Margin = new Thickness(14, 0, 8, 0);
+        var addChild = SecretIcon(AddFolderGlyph, Ui.Text("Новая вложенная папка"));
+        var renameFolder = SecretIcon(EditPath, Ui.Text("Изменить папку"));
+        var deleteFolder = SecretIcon(TrashPath, Ui.Text("Удалить папку"));
+        var folderCaption = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var folderActions = Pair(folderCaption, Row(addChild, renameFolder, deleteFolder), "*,Auto");
+        folderActions.IsVisible = false;
+        folderActions.Margin = new Thickness(12, 0, 4, 0);
+        SecretFolder? selectedFolder = null;
+        void SelectFolder(SecretFolder? value)
+        {
+            selectedFolder = value;
+            folderActions.IsVisible = value != null;
+            folderCaption.Text = value == null ? "" : folderIndex.Path(value.Id);
+        }
         for (int i = 0; i < headers.Length; i++)
         {
             int index = i;
@@ -282,12 +306,30 @@ internal sealed partial class StudioWindow
         }
         left.Children.Add(filters);
         left.Children.Add(activeTags);
-        var table = CardContent(header, list, empty, pager);
+        addChild.Click += async (_, _) => { if (selectedFolder is { } f) await RunNavigation(() => ManageFolder(null, f.Id, f.ProjectId)); };
+        renameFolder.Click += async (_, _) => { if (selectedFolder is { } f) await RunNavigation(() => ManageFolder(f, null, f.ProjectId)); };
+        deleteFolder.Click += async (_, _) => { if (selectedFolder is { } f) await RunNavigation(() => RemoveFolder(f)); };
+        var table = CardContent(header, list, folderActions, tree, empty, pager);
         table.Padding = new Thickness(8, 10);
         left.Children.Add(table);
         panes.Children.Add(left);
         panes.Children.Add(right);
         body.Children.Add(panes);
+        Guid? TreeProject() => secretTreeView ? (tree.SelectedItem as TreeViewItem)?.Tag switch
+        {
+            SecretFolder f => f.ProjectId,
+            StudioProject p => p.Id,
+            _ => null
+        } : null;
+        newFolder.Click += async (_, _) => await RunNavigation(() => ManageFolder(null, selectedFolder?.Id, TreeProject() ?? active?.Id));
+        void SwitchView(bool showTree)
+        {
+            if (showTree == secretTreeView) return;
+            secretTreeView = showTree;
+            Filter(page, revealOpened: true);
+        }
+        tableView.Click += (_, _) => SwitchView(false);
+        treeView.Click += (_, _) => SwitchView(true);
         import.Click += async (_, _) => await RunNavigation(() => StartTransfer(ImportDialog));
         export.Click += async (_, _) => await RunAction(() => StartTransfer(ExportDialog));
         add.Flyout = NewSecretMenu((kind, key) => Edit(null, null, kind, key));
@@ -315,6 +357,7 @@ internal sealed partial class StudioWindow
             panes.ColumnSpacing = wide && showing ? 20 : 0;
             Grid.SetColumn(right, wide ? 1 : 0);
             list.MaxHeight = Math.Max(140, work.Bounds.Height - 306);
+            tree.MaxHeight = Math.Max(140, work.Bounds.Height - 250);
             right.MaxHeight = Math.Max(300, work.Bounds.Height - 130);
         }
         void Resize(object? sender, SizeChangedEventArgs args) => Layout();
@@ -326,6 +369,11 @@ internal sealed partial class StudioWindow
             syncing = true;
             try
             {
+                if (opened == null || (tree.SelectedItem as TreeViewItem)?.Tag is not SecretTitle t || t.Id != opened.Id)
+                {
+                    tree.SelectedItem = null;
+                    SelectFolder(null);
+                }
                 list.SelectedItem = opened == null ? null : list.Items.OfType<ListBoxItem>()
                     .FirstOrDefault(row => row.Tag is SecretTitle item && item.Id == opened.Id);
             }
@@ -357,12 +405,14 @@ internal sealed partial class StudioWindow
         void Edit(SecretTitle? current, SecretTitle? parent, SecretKind kind, KeyDraft? key, string? generated = null, bool newAsChild = true)
         {
             returnToCard = () => Display(current ?? parent);
+            var initial = current == null ? selectedFolder?.Id : null;
+            var project = TreeProject() is Guid id ? (id == Guid.Empty ? "" : projectOptions[id].Name) : manager.NewEntryProject;
             ResetCard(null, true);
-            EditSecret(details, current?.Project ?? manager.NewEntryProject, current, parent,
-                kind, key,
-                () => Display(current ?? parent), generated, CloseCard, newAsChild: newAsChild);
+            EditSecret(details, current?.Project ?? project, current, parent,
+                kind, key, () => Display(current ?? parent), generated, CloseCard,
+                newAsChild: newAsChild, initialFolder: initial);
         }
-        void Filter(int requested = 0)
+        void Filter(int requested = 0, bool revealOpened = false)
         {
             if (!manager.IsOpen) return;
             for (int i = 0; i < headers.Length; i++)
@@ -390,22 +440,28 @@ internal sealed partial class StudioWindow
                 .Where(t => chosenTags.Count == 0 || chosenTags.Overlaps(tagIndex[t.Id]))
                 .Where(t => starred.IsChecked != true || favorites.Contains(t.Id))
                 .Where(t => term.Length == 0 || Matches(t.Name) || tagIndex[t.Id].Any(Matches) ||
-                    memberships[t.Id].Any(p => Matches(p.Name)));
+                    memberships[t.Id].Any(p => Matches(p.Name) || (folderIndex.FolderFor(p.Id, t.Id) is Guid f && Matches(folderIndex.Path(f)))));
             var comparer = StringComparer.CurrentCultureIgnoreCase;
             var sorted = (secretDescending ? filtered.OrderByDescending(Key, comparer) : filtered.OrderBy(Key, comparer))
                 .ThenBy(t => t.Name, comparer).ThenBy(ProjectName, comparer).ThenBy(t => t.Id).ToArray();
             int last = Math.Max(0, sorted.Length - 1) / secretPageSize;
-            if (selected != null) requested = Array.FindIndex(sorted, t => t.Id == selected.Id) / secretPageSize;
+            if ((selected ?? (revealOpened ? opened : null)) is { } target)
+                requested = Array.FindIndex(sorted, t => t.Id == target.Id) / secretPageSize;
             page = Math.Clamp(requested, 0, last);
             int start = page * secretPageSize;
             back.IsEnabled = page > 0;
             forward.IsEnabled = page < last;
-            pager.IsVisible = sorted.Length > 0;
+            tableView.Classes.Set("activeGroup", !secretTreeView);
+            treeView.Classes.Set("activeGroup", secretTreeView);
+            header.IsVisible = !secretTreeView;
+            pager.IsVisible = !secretTreeView && sorted.Length > 0;
             summary.Text = (page + 1).ToString();
-            var rows = sorted.Skip(start).Take(secretPageSize).Select(t =>
+            var rows = sorted.Skip(start).Take(secretTreeView ? 0 : secretPageSize).Select(t =>
                 {
                     var project = ProjectName(t);
-                    var color = colors.GetValueOrDefault(project, "#94A3B8");
+                    var owner = byName.GetValueOrDefault(project, unassigned);
+                    var folder = folderIndex.FolderFor(owner.Id, t.Id);
+                    var color = owner.Color;
                     var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + t.Name);
                     var menu = new MenuFlyout();
                     copy.ContextFlyout = menu;
@@ -431,16 +487,33 @@ internal sealed partial class StudioWindow
                         BorderThickness = new Thickness(4, 0, 0, 0), BorderBrush = Brush.Parse(color),
                         Padding = new Thickness(10, 4, 8, 4),
                         Content = SecretColumns((favorites.Contains(t.Id) ? "★  " : "") + t.Name,
-                            project, KindName(t.Kind), tagIndex[t.Id], actions)
+                            project, KindName(t.Kind), tagIndex[t.Id], actions, folderIndex, folder)
                     };
                 }).ToArray();
             syncing = true;
-            try { list.ItemsSource = rows; }
+            try
+            {
+                list.ItemsSource = rows;
+                list.IsVisible = rows.Length > 0;
+                SelectFolder(null);
+                if (secretTreeView)
+                {
+                    bool filtering = term.Length != 0 || chosenTags.Count > 0 || kinds.Count > 0 || starred.IsChecked == true;
+                    PopulateSecretTree(tree, sorted, folderIndex, projectOptions, memberships, chosenProjects,
+                        favorites, filtering, (selected ?? opened)?.Id);
+                }
+                else tree.ItemsSource = null;
+                tree.IsVisible = secretTreeView && tree.ItemCount > 0;
+                empty.IsVisible = !tree.IsVisible && !list.IsVisible;
+            }
             finally { syncing = false; }
-            list.IsVisible = rows.Length > 0;
-            empty.IsVisible = !list.IsVisible;
             empty.Text = catalog.Length == 0 ? Ui.Text("Добавьте первую запись.") : Ui.Text("Подходящих записей нет.");
-            if (selected != null)
+            if (revealSecretFolder != null)
+            {
+                revealSecretFolder = null;
+                SelectFolder((tree.SelectedItem as TreeViewItem)?.Tag as SecretFolder);
+            }
+            else if (selected != null)
             {
                 Display(selected);
                 selected = null;
@@ -469,6 +542,28 @@ internal sealed partial class StudioWindow
             }
             else Display(item);
         };
+        tree.SelectionChanged += async (_, _) =>
+        {
+            if (syncing) return;
+            var tag = (tree.SelectedItem as TreeViewItem)?.Tag;
+            SelectFolder(tag as SecretFolder);
+            if (tag is not SecretTitle item) return;
+            if (busy) { SyncSelection(); return; }
+            if (hasChanges?.Invoke() == true)
+            {
+                var node = tree.SelectedItem;
+                SyncSelection();
+                await RunNavigation(() =>
+                {
+                    syncing = true;
+                    try { tree.SelectedItem = node; }
+                    finally { syncing = false; }
+                    Display(item);
+                    return Task.CompletedTask;
+                });
+            }
+            else Display(item);
+        };
         related.IsCheckedChanged += (_, _) => Filter();
         starred.IsCheckedChanged += (_, _) => Filter();
         search.TextChanged += (_, _) => Filter();
@@ -485,7 +580,8 @@ internal sealed partial class StudioWindow
 
     private static Grid ColumnGrid() => new() { ColumnDefinitions = new ColumnDefinitions("1.3*,1*,1.05*,1.55*,70"), ColumnSpacing = 10 };
 
-    private static Grid SecretColumns(string name, string project, string type, string[] tags, Control actions)
+    private static Grid SecretColumns(string name, string project, string type, string[] tags, Control actions,
+        FolderIndex index, Guid? folder)
     {
         var row = ColumnGrid();
         var labels = new[] { name, project, type };
@@ -495,9 +591,19 @@ internal sealed partial class StudioWindow
             cell.VerticalAlignment = VerticalAlignment.Center;
             cell.TextWrapping = TextWrapping.NoWrap;
             cell.TextTrimming = TextTrimming.CharacterEllipsis;
-            ToolTip.SetTip(cell, labels[i]);
-            Grid.SetColumn(cell, i);
-            row.Children.Add(cell);
+            Control content = cell;
+            if (i == 1 && folder is Guid id)
+            {
+                var location = Label(index[id].Name, 12);
+                location.Classes.Add("secondary");
+                location.TextWrapping = TextWrapping.NoWrap;
+                location.TextTrimming = TextTrimming.CharacterEllipsis;
+                content = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { cell, location } };
+                ToolTip.SetTip(content, project + " › " + index.Path(id));
+            }
+            else ToolTip.SetTip(cell, labels[i]);
+            Grid.SetColumn(content, i);
+            row.Children.Add(content);
         }
         var badges = TableTags(tags);
         Grid.SetColumn(badges, 3);
@@ -678,13 +784,23 @@ internal sealed partial class StudioWindow
         }
         if (manager.History(title.Id).FirstOrDefault() is { } last)
             actions.Children.Add(Action(Ui.Text("Откатить к предыдущей версии"), () => Restore(title, last, fromAgent), "danger"));
+        if (!fromAgent && manager.Projects.Any(p => p.Entries.Contains(title.Id)))
+        {
+            var place = SecretIcon(FolderGlyph, Ui.Text("Размещение записи"));
+            place.Click += async (_, _) => await RunAction(() => PlaceEntry(title));
+            actions.Children.Add(place);
+        }
         if (actions.Children.Count > 0) panel.Children.Add(actions);
         EntryDates(panel, info);
     }
 
-    private void ProjectField(StackPanel panel, SecretTitle title) =>
-        SecretDetail(panel, title, new(Ui.Text("Проекты"), title.Project.Length == 0 ? Ui.Text("Без проекта") :
-            string.Join(", ", manager.Projects.Where(p => p.Entries.Contains(title.Id)).Select(p => p.Name))), null);
+    private void ProjectField(StackPanel panel, SecretTitle title)
+    {
+        var index = new FolderIndex(manager.Folders);
+        var locations = manager.Projects.Where(p => p.Entries.Contains(title.Id)).Select(p =>
+            index.FolderFor(p.Id, title.Id) is Guid id ? p.Name + " › " + index.Path(id) : p.Name).ToArray();
+        SecretDetail(panel, title, new(Ui.Text("Проекты"), locations.Length == 0 ? Ui.Text("Без проекта") : string.Join(", ", locations)), null);
+    }
 
     private static void EntryDates(StackPanel panel, SecretDetails info)
     {

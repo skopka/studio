@@ -9,6 +9,7 @@ internal static class ImportSafety
     internal const int StudioLimit = 128 * 1024 * 1024;
     internal const int RecoveryLimit = 512 * 1024 * 1024;
     internal const int KeePassLimit = 64 * 1024 * 1024;
+    private static readonly JsonSerializerOptions KeePassJson = new() { MaxDepth = 256 };
 
     internal static void Check(long size, int limit)
     {
@@ -27,7 +28,7 @@ internal static class ImportSafety
             Check(file.Length, KeePassLimit);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             var entries = TransferFormats.ReadKeePass(request[0], request[1], timeout.Token);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(entries);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(entries, KeePassJson);
             try
             {
                 Check(bytes.Length, StudioLimit);
@@ -41,7 +42,7 @@ internal static class ImportSafety
         catch { return 1; }
     }
 
-    internal static ProjectSecret[] ReadDatabase(string path, string? password, CancellationToken token)
+    internal static TransferFormats.KeePassGroup ReadDatabase(string path, string? password, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Check(new FileInfo(path).Length, KeePassLimit);
@@ -87,7 +88,7 @@ internal static class ImportSafety
                 reader.BaseStream.ReadExactly(bytes);
                 child.WaitForExit();
                 if (child.ExitCode != 0 || limit.IsCancellationRequested) throw VaultArchive.Invalid();
-                return JsonSerializer.Deserialize<ProjectSecret[]>(bytes) ?? throw VaultArchive.Invalid();
+                return JsonSerializer.Deserialize<TransferFormats.KeePassGroup>(bytes, KeePassJson) ?? throw VaultArchive.Invalid();
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }

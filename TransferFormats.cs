@@ -294,7 +294,7 @@ internal sealed partial class SecretManager
         var selected = VaultArchive.Select(vault.Library, projects, related, false, only);
         if (format == TransferFormat.KeePass)
         {
-            TransferFormats.WriteKeePass(destination, selected.Secrets, password);
+            TransferFormats.WriteKeePass(destination, selected, password);
             return;
         }
         var bytes = TransferFormats.Encode(format, selected.Secrets);
@@ -306,13 +306,13 @@ internal sealed partial class SecretManager
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    internal (TransferFormat Format, VaultArchive Archive) ReadTransfer(string path, string? password, CancellationToken token = default, bool recovery = false)
+    internal (TransferFormat Format, VaultArchive Archive) ReadTransfer(string path, string? password, CancellationToken token = default, bool recovery = false, StudioProject? destination = null, bool keepFolders = true)
     {
         token.ThrowIfCancellationRequested();
         var header = TransferHeader(path);
-        if (header == "studio") return (TransferFormat.Studio, Vault.ReadExport(path, password ?? "", recovery));
+        if (header == "studio") return (TransferFormat.Studio, RouteImport(Vault.ReadExport(path, password ?? "", recovery), destination, keepFolders));
         if (header == "kdbx")
-            return (TransferFormat.KeePass, PortableArchive(ImportSafety.ReadDatabase(path, password, token)));
+            return (TransferFormat.KeePass, KeePassArchive(ImportSafety.ReadDatabase(path, password, token), destination, keepFolders, token));
         using var input = File.OpenRead(path);
         if (input.Length > TransferZip.Limit + 65536) throw new InvalidDataException(Ui.Text("Размер файла превышает 16 МБ."));
         byte[] bytes = new byte[(int)input.Length];
@@ -327,9 +327,90 @@ internal sealed partial class SecretManager
             }
             token.ThrowIfCancellationRequested();
             var (format, entries) = TransferFormats.Decode(bytes);
-            return (format, PortableArchive(entries));
+            return (format, RouteImport(PortableArchive(entries), destination, keepFolders));
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private VaultArchive KeePassArchive(TransferFormats.KeePassGroup root, StudioProject? destination, bool keepFolders, CancellationToken token)
+    {
+        var projects = new List<StudioProject>();
+        var secrets = new List<ProjectSecret>();
+        var folders = new List<SecretFolder>();
+        var memberships = new Dictionary<Guid, List<Guid>>();
+        var existingProjects = Projects.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var usedProjects = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var usedFolders = new Dictionary<(Guid, Guid?), Dictionary<string, int>>();
+        static string Unique(string name, Dictionary<string, int> used, bool project = false)
+        {
+            name = name?.Trim() ?? "";
+            if (name.Length == 0) name = "KeePass";
+            if (project && StudioProject.IsReserved(name)) name += " (KeePass)";
+            if (!used.ContainsKey(name)) { used.Add(name, 2); return name; }
+            int n = used[name];
+            string candidate;
+            do { candidate = $"{name} ({n++})"; } while (used.ContainsKey(candidate));
+            used[name] = n;
+            used.Add(candidate, 2);
+            return candidate;
+        }
+        StudioProject AddProject(string name)
+        {
+            name = Unique(name, usedProjects, true);
+            existingProjects.TryGetValue(name, out var existing);
+            var project = new StudioProject(existing?.Id ?? Guid.NewGuid(), name);
+            projects.Add(project);
+            memberships.Add(project.Id, []);
+            return project;
+        }
+        void AddEntries(TransferFormats.KeePassGroup group, StudioProject? project)
+        {
+            foreach (var entry in group.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                secrets.Add(entry with { Title = entry.Title with { Project = project?.Name ?? "", PrimaryProject = project?.Id ?? Guid.Empty } });
+            }
+            if (project != null)
+            {
+                memberships[project.Id].AddRange(group.Entries.Select(e => e.Title.Id));
+            }
+        }
+        void AddGroup(TransferFormats.KeePassGroup group, StudioProject project, Guid? parent)
+        {
+            token.ThrowIfCancellationRequested();
+            Guid? folder = parent;
+            if (keepFolders)
+            {
+                var key = (project.Id, parent);
+                if (!usedFolders.TryGetValue(key, out var names)) usedFolders[key] = names = new(StringComparer.OrdinalIgnoreCase);
+                folder = Guid.NewGuid();
+                folders.Add(new SecretFolder(folder.Value, project.Id, parent, Unique(group.Name, names))
+                    { Entries = group.Entries.Select(e => e.Title.Id).ToArray() });
+            }
+            AddEntries(group, project);
+            foreach (var child in group.Groups) AddGroup(child, project, folder);
+        }
+        if (destination != null && destination.Id != Guid.Empty)
+        {
+            var project = new StudioProject(destination.Id, destination.Name, Color: destination.Color);
+            projects.Add(project);
+            memberships.Add(project.Id, []);
+            AddEntries(root, project);
+            foreach (var group in root.Groups) AddGroup(group, project, null);
+        }
+        else
+        {
+            AddEntries(root, null);
+            foreach (var group in root.Groups)
+            {
+                var project = AddProject(group.Name);
+                AddEntries(group, project);
+                foreach (var child in group.Groups) AddGroup(child, project, null);
+            }
+        }
+        var archive = new VaultArchive(projects.Select(p => p with { Entries = memberships[p.Id].ToArray() }).ToArray(), [], secrets.ToArray(), []) { Folders = folders.ToArray() };
+        archive.Validate();
+        return archive;
     }
 
     private VaultArchive PortableArchive(ProjectSecret[] entries)

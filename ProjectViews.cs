@@ -239,7 +239,7 @@ internal sealed partial class StudioWindow
     {
         var picker = new ComboBox
         {
-            ItemsSource = options, SelectedItem = options.FirstOrDefault(p => p.Named(selected)) ?? options[0], HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = options, SelectedItem = options.FirstOrDefault(p => p.Named(selected)) ?? options.FirstOrDefault(), HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemTemplate = new FuncDataTemplate<StudioProject>((item, _) =>
                 Row(ColorDot(item.Color), new TextBlock { Text = item.Name, MaxWidth = 370,
                     TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }))

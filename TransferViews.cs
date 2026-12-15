@@ -218,23 +218,77 @@ internal sealed partial class StudioWindow
         });
     }
 
+    internal Func<Task<string?>>? ImportFilePicker { get; set; }
+
+    private async Task<string?> PickImport(Window dialog)
+    {
+        if (ImportFilePicker != null) return await ImportFilePicker();
+        var files = await dialog.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Ui.Text("Импорт хранилища"), FileTypeFilter = [ArchiveType]
+        });
+        if (files.Count == 0) return null;
+        return files[0].TryGetLocalPath() ?? throw new InvalidOperationException(Ui.Text("Выберите локальный файл."));
+    }
+
     private Task ImportDialog()
     {
         var merge = new RadioButton { GroupName = "import", Content = Ui.Text("Дополнить хранилище"), IsChecked = true };
         var replace = new RadioButton { GroupName = "import", Content = Ui.Text("Заменить все секреты") };
+        var replaceWarning = Label(Ui.Text("Замена удалит секреты и папки всех проектов. Проекты, пути, мастер-пароль и PIN сохранятся."), 14);
+        var destinationMode = new ComboBox
+        {
+            ItemsSource = new[] { Ui.Text("Проекты из файла"), Ui.Text("Существующий проект"), Ui.Text("Новый проект") },
+            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var projects = manager.Projects;
+        var current = manager.CurrentProject;
+        var destinationProject = ProjectChoice(projects, current?.Name ?? "");
+        if (current == null || current.Id == Guid.Empty) destinationProject.SelectedIndex = -1;
+        destinationProject.PlaceholderText = Ui.Text("Выберите проект назначения.");
+        var projectName = new TextBox();
+        var existingRow = Labeled(Ui.Text("Проект назначения"), destinationProject);
+        var newRow = new StackPanel { Spacing = 4, Children = {
+            Labeled(Ui.Text("Название нового проекта"), projectName),
+            Label(Ui.Text("Название проекта хранится без шифрования."), 13) } };
+        var folders = new CheckBox { Content = Ui.Text("Сохранить иерархию папок"), IsChecked = true };
+        var destinationHelp = Label("", 14);
+        void UpdateDestination()
+        {
+            bool targeted = destinationMode.SelectedIndex != 0;
+            existingRow.IsVisible = destinationMode.SelectedIndex == 1;
+            newRow.IsVisible = destinationMode.SelectedIndex == 2;
+            replace.IsEnabled = replace.IsVisible = replaceWarning.IsVisible = !targeted;
+            if (targeted) merge.IsChecked = true;
+            destinationHelp.Text = Ui.Text(targeted
+                ? "Группы KeePass станут папками проекта. Записи из корня останутся в корне проекта. При переносе из Studio пути SOPS не импортируются."
+                : "Верхние группы KeePass станут проектами, вложенные группы — папками. Записи из корня останутся без проекта. Названия проектов хранятся без шифрования.");
+            if (folders.IsChecked != true)
+                destinationHelp.Text = Ui.Text(targeted
+                    ? "Все записи попадут в корень выбранного проекта. Пути SOPS не импортируются."
+                    : "Верхние группы KeePass станут проектами. Вложенные папки не сохранятся.");
+        }
+        destinationMode.SelectionChanged += (_, _) => UpdateDestination();
+        folders.IsCheckedChanged += (_, _) => UpdateDestination();
+        UpdateDestination();
         var fields = new StackPanel { Spacing = 12, Children = {
             Label("Skopka Studio · JSON · YAML · CSV · Bitwarden JSON · KeePass · .env · SOPS · ZIP AES-256", 14),
+            Labeled(Ui.Text("Куда импортировать"), destinationMode), existingRow, newRow, folders, destinationHelp,
             merge, Label(Ui.Text("При совпадении идентификаторов сохраняется локальная запись. Одинаковые ключи age объединяются.")),
-            replace, Label(Ui.Text("Замена удалит секреты всех проектов, даже при импорте одного проекта. Проекты, пути, мастер-пароль и PIN сохранятся.")) } };
+            replace, replaceWarning } };
         return TransferDialog(Ui.Text("Импорт хранилища"), Ui.Text("Выбрать файл…"), true, fields, async dialog =>
         {
-            var files = await dialog.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            StudioProject? destination = destinationMode.SelectedIndex switch
             {
-                Title = Ui.Text("Импорт хранилища"), FileTypeFilter = [ArchiveType]
-            });
-            if (pendingSystemLock || files.Count == 0 || !dialog.IsVisible) return null;
-            var source = files[0].TryGetLocalPath() ?? throw new InvalidOperationException(Ui.Text("Выберите локальный файл."));
-            bool overwrite = replace.IsChecked == true;
+                1 => manager.ImportDestination(destinationProject.SelectedItem is StudioProject p
+                    ? p.Id : throw new InvalidOperationException(Ui.Text("Выберите проект назначения.")), null),
+                2 => manager.ImportDestination(null, projectName.Text),
+                _ => null
+            };
+            var source = await PickImport(dialog);
+            if (pendingSystemLock || source == null || !dialog.IsVisible) return null;
+            bool keepFolders = folders.IsChecked == true;
+            bool overwrite = destination == null && replace.IsChecked == true;
             VaultArchive? archive = null;
             TransferFormat format = default;
             using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -250,7 +304,7 @@ internal sealed partial class StudioWindow
                 async Task Read(string? password)
                 {
                     var token = cancel.Token;
-                    (format, archive) = await Task.Run(() => manager.ReadTransfer(source, password, token, recovery), token);
+                    (format, archive) = await Task.Run(() => manager.ReadTransfer(source, password, token, recovery, destination, keepFolders), token);
                     token.ThrowIfCancellationRequested();
                 }
                 if (header == "sops")
@@ -260,25 +314,33 @@ internal sealed partial class StudioWindow
                 }
                 else if (header == "plain") await Read(null);
                 else if (!await ConfirmCredentialAsync(Ui.Text("Импорт хранилища"), Ui.Text("Пароль файла экспорта"),
-                    Ui.Text("Просмотреть"), MasterInput(), Read, files[0].Name, owner: dialog)) return null;
+                    Ui.Text("Просмотреть"), MasterInput(), Read, Path.GetFileName(source), owner: dialog)) return null;
                 if (archive == null || pendingSystemLock || !dialog.IsVisible) return null;
+                if (format == TransferFormat.Sops)
+                    archive = SecretManager.RouteImport(archive, destination, keepFolders);
                 var result = await manager.PlanImportAsync(archive, overwrite, cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 if (pendingSystemLock || !dialog.IsVisible || !manager.IsOpen) return null;
                 dialog.Closed -= Stop;
                 cancel.CancelAfter(Timeout.Infinite);
-                var choice = await ConfirmImport(dialog, format, archive, result, overwrite);
+                var choice = await ConfirmImport(dialog, format, archive, result, overwrite, destination);
                 if (choice == null || pendingSystemLock || !manager.IsOpen) return null;
                 manager.ApplyImport(result, choice.Value);
+                string selectionWarning = "";
+                if (destination != null)
+                {
+                    try { manager.SelectProject(destination.Id); }
+                    catch (ProjectSelectionException) { selectionWarning = " " + Ui.Text("Импорт завершён, но выбрать проект не удалось."); }
+                }
                 ResetNavigation();
-                return string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped);
+                return string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped) + selectionWarning;
             }
             finally { dialog.Closed -= Stop; cancel.Cancel(); }
         });
     }
 
     private async Task<bool?> ConfirmImport(Window owner, TransferFormat format, VaultArchive archive,
-        SecretManager.ImportPlan counts, bool replace)
+        SecretManager.ImportPlan counts, bool replace, StudioProject? destination)
     {
         var dialog = PinWindow(Ui.Text("Предпросмотр импорта"));
         dialog.Width = 510;
@@ -288,6 +350,10 @@ internal sealed partial class StudioWindow
             archive.Secrets.Length, archive.Projects.Length, archive.Secrets.Sum(e => e.History.Length))));
         panel.Children.Add(Label(string.Format(Ui.Text("Будет добавлено: {0}. Пропущено совпадений: {1}."),
             counts.Imported, counts.Skipped)));
+        panel.Children.Add(Label(destination == null ? Ui.Text("Назначение: проекты из файла") :
+            string.Format(Ui.Text("Назначение: {0}"), destination.Name)));
+        panel.Children.Add(Label(string.Format(Ui.Text("Будет добавлено папок: {0}."),
+            counts.Default.Folders.Length - (replace ? 0 : manager.Folders.Length))));
         var bindings = new CheckBox { Content = Ui.Text("Восстановить привязки и связи совпавших записей") };
         if (counts.Changes.Length > 0)
         {
@@ -297,13 +363,13 @@ internal sealed partial class StudioWindow
         if (format == TransferFormat.KeePass)
             panel.Children.Add(Label(Ui.Text("Корзина, история, вложения и сторонние дополнительные поля KeePass не переносятся."), 14));
         if (format == TransferFormat.Env)
-            panel.Children.Add(Label(Ui.Text("Каждая переменная станет токеном без проекта. Повторный импорт создаст новые записи."), 14));
+            panel.Children.Add(Label(Ui.Text(destination == null ? "Каждая переменная станет токеном без проекта. Повторный импорт создаст новые записи." : "Каждая переменная станет токеном. Повторный импорт создаст новые записи."), 14));
         if (format == TransferFormat.Bitwarden)
             panel.Children.Add(Label(Ui.Text("Импортируются логины с первым URL, заметки, SSH и поля Studio. Вложения, TOTP и другие дополнительные поля не переносятся."), 14));
         var apply = DialogButton(Ui.Text(replace ? "Заменить все секреты" : "Импортировать"), replace ? "danger" : "accent");
         if (replace)
         {
-            var confirm = new CheckBox { Content = Label(Ui.Text("Подтверждаю удаление всех текущих секретов и ключей")) };
+            var confirm = new CheckBox { Content = Label(Ui.Text("Подтверждаю удаление всех текущих секретов, ключей и папок")) };
             panel.Children.Add(confirm);
             apply.IsEnabled = false;
             confirm.IsCheckedChanged += (_, _) => apply.IsEnabled = confirm.IsChecked == true;
@@ -313,7 +379,7 @@ internal sealed partial class StudioWindow
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
         panel.Children.Add(Pair(apply, cancel));
-        dialog.Content = panel;
+        dialog.Content = new ScrollViewer { MaxHeight = Math.Clamp(Height - 100, 260, 650), Content = panel };
         var previous = pinDialog;
         pinDialog = dialog;
         try { return await dialog.ShowDialog<bool>(owner) ? bindings.IsChecked == true : null; }

@@ -130,7 +130,8 @@ internal sealed partial class Vault : IDisposable
     }
     // Full snapshots are needed for writes. Reads project only the fields the caller needs.
     private sealed record Payload(ProjectSecret[] Secrets, PinVerifier? Pin, SecretLink[] Links,
-        Dictionary<Guid, Guid[]> Memberships, Dictionary<Guid, Guid>? FileKeys = null, Dictionary<Guid, ConfigurationDraft>? Drafts = null);
+        Dictionary<Guid, Guid[]> Memberships, Dictionary<Guid, Guid>? FileKeys = null, Dictionary<Guid, ConfigurationDraft>? Drafts = null,
+        SecretFolder[]? Folders = null);
 
     private StudioProject[] ResolveProjects(Dictionary<Guid, Guid[]> memberships) =>
         store.Projects.Select(p => p with { Entries = memberships.GetValueOrDefault(p.Id, []) }).ToArray();
@@ -141,13 +142,18 @@ internal sealed partial class Vault : IDisposable
         var projects = ResolveProjects(data.Memberships);
         var library = new Library([], store.Catalog.Files)
         {
-            Secrets = data.Secrets, Links = data.Links, Pin = data.Pin, FileKeys = data.FileKeys ?? []
+            Secrets = data.Secrets, Links = data.Links, Pin = data.Pin, FileKeys = data.FileKeys ?? [], Folders = data.Folders ?? []
         };
         return library.WithProjects(projects);
     });
     public PinVerifier? Pin => Read(root => root.TryGetProperty("Pin", out var pin) ? pin.Deserialize<PinVerifier>() : null);
     public StudioProject[] Projects => Read(root => ResolveProjects(
         root.GetProperty("Memberships").Deserialize<Dictionary<Guid, Guid[]>>()!));
+    public SecretFolder[] Folders => Read(root =>
+        root.TryGetProperty("Folders", out var folders) && folders.ValueKind == JsonValueKind.Array
+            ? FolderIndex.Restrict(folders.Deserialize<SecretFolder[]>()!,
+                ResolveProjects(root.GetProperty("Memberships").Deserialize<Dictionary<Guid, Guid[]>>()!))
+            : []);
     private static bool IsAge(JsonElement entry) =>
         entry.GetProperty("Title").GetProperty("Kind").GetInt32() == (int)SecretKind.Age;
     public Library SopsKeys => KeysFor(null);
@@ -372,7 +378,8 @@ internal sealed partial class Vault : IDisposable
             .ToDictionary(a => a.Id, a => library.FileKeys[a.Id]);
         var drafts = envelope.Length == 0 ? null : Read(envelope, key, root =>
             root.TryGetProperty("Drafts", out var saved) ? saved.Deserialize<Dictionary<Guid, ConfigurationDraft>>() : null);
-        return EncryptPayload(new Payload(secrets, library.Pin, library.Links, memberships, fileKeys, drafts), key, salt, Header);
+        var folders = FolderIndex.Restrict(library.Folders, library.Projects);
+        return EncryptPayload(new Payload(secrets, library.Pin, library.Links, memberships, fileKeys, drafts, folders), key, salt, Header);
     }
 
     private static byte[] EncryptPayload<T>(T payload, byte[] key, byte[] salt, byte[] header)

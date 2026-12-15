@@ -56,6 +56,8 @@ internal sealed partial class Vault
 // Neither the local PIN verifier nor the vault key is part of an export.
 internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, ProjectSecret[] Secrets, SecretLink[] Links)
 {
+    public SecretFolder[] Folders { get; init; } = [];
+
     internal static InvalidDataException Invalid() => new(Ui.Text("Некорректный файл экспорта Studio."));
 
     public static VaultArchive Select(Library library, Guid[]? selected, bool includeRelated, bool includeHistory = false, Guid? only = null)
@@ -67,9 +69,13 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
             var entry = library.Secrets.Single(e => e.Title.Id == id);
             var memberships = library.Projects.Where(p => p.Entries.Contains(id))
                 .Select(p => p with { Entries = [id], Files = [], Description = "" }).ToArray();
-            return new(memberships, [], [entry], []);
+            var index = new FolderIndex(library.Folders);
+            var paths = library.Folders.Where(f => f.Entries.Contains(id))
+                .SelectMany(f => index.AncestorsAndSelf(f.Id)).DistinctBy(f => f.Id)
+                .Select(f => f with { Entries = f.Entries.Contains(id) ? [id] : [] }).ToArray();
+            return new(memberships, [], [entry], []) { Folders = paths };
         }
-        if (selected == null) return new(library.Projects, library.Files, library.Secrets, library.Links);
+        if (selected == null) return new(library.Projects, library.Files, library.Secrets, library.Links) { Folders = library.Folders };
         var projects = library.Projects.Where(p => selected.Contains(p.Id)).ToArray();
         var includeUnassigned = selected.Contains(Guid.Empty);
         if (selected.Length == 0 || projects.Length != selected.Where(id => id != Guid.Empty).Distinct().Count())
@@ -91,10 +97,11 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
                 if (roots.Contains(link.Second)) included.Add(link.First);
             }
         }
-        var entries = library.WithProjects(projects).Secrets.Where(e => included.Contains(e.Title.Id)).ToArray();
+        var scoped = library.WithProjects(projects);
+        var entries = scoped.Secrets.Where(e => included.Contains(e.Title.Id)).ToArray();
         var links = library.Links.Where(l => included.Contains(l.First) && included.Contains(l.Second)
             && (roots.Contains(l.First) || roots.Contains(l.Second))).ToArray();
-        return new(projects, files.ToArray(), entries, links);
+        return new(projects, files.ToArray(), entries, links) { Folders = scoped.Folders };
     }
 
     public void Validate()
@@ -115,6 +122,7 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
             Projects.Any(p => !ids.IsSupersetOf(p.Entries)) ||
             Links.Any(l => l == null || l.First == l.Second || !ids.Contains(l.First) || !ids.Contains(l.Second)))
             throw Invalid();
+        new FolderIndex(Folders).ValidateMemberships(Projects);
     }
 }
 
@@ -230,12 +238,14 @@ internal sealed partial class SecretManager
             !(existing.Contains(l.First) || existing.Contains(l.Second))).ToArray();
         foreach (var link in links.Except(safeLinks))
             changes.Add($"{entries[link.First].Title.Name} ({link.First}) ↔ {entries[link.Second].Title.Name} ({link.Second})");
+        var folders = MergeFolders(replace ? [] : local.Folders, archive.Folders, remap, existing, changes, token);
         var merged = local with
         {
             Files = local.Files.Union(archive.Files).ToArray(),
-            Secrets = entries.Values.ToArray(), Links = CheckLinks(safeLinks.ToList())
+            Secrets = entries.Values.ToArray(), Links = CheckLinks(safeLinks.ToList()), Folders = folders.Default
         };
-        var alternate = changes.Count == 0 ? null : (merged with { Links = links.ToArray() }).WithProjects(projects.ToArray());
+        var alternate = changes.Count == 0 ? null : (merged with { Links = links.ToArray(), Folders = folders.WithBindings })
+            .WithProjects(projects.ToArray());
         var importedCount = entries.Count - initialCount;
         return new(revision, catalog, merged.WithProjects(safeProjects), alternate,
             importedCount, archive.Secrets.Length - importedCount, changes.ToArray());

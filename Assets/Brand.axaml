@@ -21,6 +21,7 @@
           <SolidColorBrush x:Key="StudioText">#EEF4F2</SolidColorBrush>
           <SolidColorBrush x:Key="StudioMuted">#AEBEB9</SolidColorBrush>
           <SolidColorBrush x:Key="OnAccent">#10261F</SolidColorBrush>
+          <SolidColorBrush x:Key="ErrorInk">#FF928A</SolidColorBrush>
           <SolidColorBrush x:Key="DangerInk">#FFB4AE</SolidColorBrush>
           <SolidColorBrush x:Key="DangerTint">#472A2B</SolidColorBrush>
           <SolidColorBrush x:Key="HoverAccent">#9BEACF</SolidColorBrush>
@@ -55,6 +56,7 @@
           <SolidColorBrush x:Key="StudioText">#16251F</SolidColorBrush>
           <SolidColorBrush x:Key="StudioMuted">#52665D</SolidColorBrush>
           <SolidColorBrush x:Key="OnAccent">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="ErrorInk">#B32630</SolidColorBrush>
           <SolidColorBrush x:Key="DangerInk">#9B292B</SolidColorBrush>
           <SolidColorBrush x:Key="DangerTint">#FBE9E7</SolidColorBrush>
           <SolidColorBrush x:Key="HoverAccent">#0B5641</SolidColorBrush>
@@ -138,6 +140,9 @@
   </Style>
   <Style Selector="TextBlock.secondary">
     <Setter Property="Foreground" Value="{DynamicResource StudioMuted}" />
+  </Style>
+  <Style Selector="TextBlock.error">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorInk}" />
   </Style>
   <Style Selector="TreeView.configuration TreeViewItem:selected /template/ Border#PART_LayoutRoot">
     <Setter Property="Background" Value="{DynamicResource Tint}" />

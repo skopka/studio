@@ -6,6 +6,7 @@ using Skopka.Studio;
 using Avalonia;
 
 if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
+if (args is ["--folders"]) { FolderTests.Check(); return; }
 
 foreach (var (syntax, sample, expected) in new[]
 {
@@ -42,7 +43,8 @@ foreach (var (status, tag, expected) in new[] {
 {
     using var client = new HttpClient(new ReleaseStub(status, tag));
     var result = await StudioUpdates.Check(client, default);
-    if (result.Message != expected || result.Release?.AbsoluteUri != (tag == "v99.10.0" ?
+    if (result.IsError != (status != 200 || tag == "v1/../../other") ||
+        result.Message != expected || result.Release?.AbsoluteUri != (tag == "v99.10.0" ?
         "https://github.com/skopka/studio/releases/tag/v99.10.0" : null)) throw new Exception("Release check " + tag);
 }
 using (var feed = JsonDocument.Parse("""
@@ -61,6 +63,34 @@ using (var feed = JsonDocument.Parse("""
         throw new Exception("Distribution or update channel mismatch");
 }
 Console.WriteLine("PASS: public GitHub update check, version comparison, unavailable release and network errors");
+
+var downloadDir = Directory.CreateTempSubdirectory("studio-update-");
+try
+{
+    var bytes = "test installer"u8.ToArray();
+    var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    const string asset = "Skopka-Studio-win-x64-Setup.exe";
+    var dest = Path.Combine(downloadDir.FullName, asset);
+    using var feed = JsonDocument.Parse(JsonSerializer.Serialize(new { tag_name = "v0.1.0-beta.2", draft = false,
+        prerelease = true, assets = new[] { new { name = asset, state = "uploaded", digest = "sha256:" + hash } } }));
+    var update = StudioUpdates.Select(feed.RootElement, "0.1.0-beta.1", asset);
+    using var http = new HttpClient(new DownloadStub(bytes));
+    using var other = new HttpClient(new DownloadStub(bytes, "https://example.invalid/file"));
+    try { await StudioUpdates.Download(other, update, dest, default); throw new Exception("Foreign redirect"); }
+    catch (InvalidDataException) { }
+    foreach (var bad in new string[] { null, new string('0',64) })
+    {
+        try { await StudioUpdates.Download(http, update with { Digest = bad }, dest, default); throw new Exception("Bad checksum"); }
+        catch (InvalidDataException) { }
+    }
+    if (downloadDir.GetFiles().Length != 0) throw new Exception("Partial installer");
+    await StudioUpdates.Download(http, update, dest, default);
+    if (!File.ReadAllBytes(dest).SequenceEqual(bytes)) throw new Exception("Installer download failed");
+    try { await StudioUpdates.Download(http, update, dest, default); throw new Exception("Overwrite"); }
+    catch (IOException) { }
+    Console.WriteLine("PASS: installer download, trusted redirect, SHA-256, cleanup and overwrite refusal");
+}
+finally { downloadDir.Delete(true); }
 
 if (OperatingSystem.IsMacOS())
 {
@@ -106,12 +136,12 @@ if (args is ["--isolated-x11"] && OperatingSystem.IsLinux() &&
     return;
 }
 
-if (args.Contains("--windows-lock"))
+if (args.Contains("--windows-lock") || args.Contains("--windows-folders") || args.Contains("--windows-updates"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
     Console.WriteLine("Windows Hello: " + (await WindowsHello.UnavailableReason() ?? "available"));
     var ui = new Thread(() => AppBuilder.Configure<WindowsLockCheck>().UsePlatformDetect()
-        .StartWithClassicDesktopLifetime([]));
+        .StartWithClassicDesktopLifetime(args));
     ui.SetApartmentState(ApartmentState.STA);
     ui.Start();
     ui.Join();
@@ -243,6 +273,7 @@ Console.WriteLine("PASS: JSON5 syntax, source position, leading and trailing com
 var root = Directory.CreateTempSubdirectory("skopka-test-").FullName;
 try
 {
+    FolderTests.Check();
     SecurityTests.Check(root);
     void ExpectBusy()
     {
@@ -1133,6 +1164,17 @@ static async Task CheckAgent(string folder)
         finally { if (!process.HasExited) process.Kill(); await process.WaitForExitAsync(); }
     }
     finally { Environment.SetEnvironmentVariable("SSH_AUTH_SOCK", previous); }
+}
+
+internal sealed class DownloadStub(byte[] bytes, string location = "https://release-assets.githubusercontent.com/sample") : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        if (request.RequestUri.Host == "github.com")
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Found) { Headers = { Location = new Uri(location) } });
+        if (request.RequestUri.Host != "release-assets.githubusercontent.com") throw new Exception("Unexpected host");
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+    }
 }
 
 internal sealed class ReleaseStub(int code, string tag) : HttpMessageHandler

@@ -108,7 +108,7 @@ internal sealed partial class StudioWindow
     }
 
     private void EditSecret(StackPanel panel, string projectName, SecretTitle? current, SecretTitle? parent,
-        SecretKind type, KeyDraft? key, System.Action cancel, string? generated, Func<Task> close, Action<SecretTitle>? onSaved = null, bool newAsChild = true)
+        SecretKind type, KeyDraft? key, System.Action cancel, string? generated, Func<Task> close, Action<SecretTitle>? onSaved = null, bool newAsChild = true, Guid? initialFolder = null)
     {
         var heading = Label(current != null ? Ui.Text("Изменить запись") + " · " + KindName(type) : Ui.Text(type switch
         {
@@ -123,6 +123,27 @@ internal sealed partial class StudioWindow
         var info = current == null ? new SecretDetails() : manager.Details(current.Id);
         var project = ProjectChoice([new StudioProject(Guid.Empty, Ui.Text("Без проекта"), Color: "#94A3B8"),
             ..manager.Projects], projectName);
+        var folderIndex = new FolderIndex(manager.Folders);
+        var folder = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(folder, Ui.Text("Папка"));
+        var folderRow = Labeled(Ui.Text("Папка"), folder);
+        var rememberedFolders = new Dictionary<Guid, Guid>();
+        Guid currentProjectId = (project.SelectedItem as StudioProject)?.Id ?? Guid.Empty;
+        void UpdateFolders(bool initial = false)
+        {
+            var projectId = (project.SelectedItem as StudioProject)?.Id ?? Guid.Empty;
+            if (!initial) rememberedFolders[currentProjectId] = (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty;
+            currentProjectId = projectId;
+            var options = FolderChoices(folderIndex, projectId);
+            folder.ItemsSource = options;
+            var existing = initial ? (current != null ? folderIndex.FolderFor(projectId, current.Id) : initialFolder)
+                : rememberedFolders.GetValueOrDefault(projectId, current != null ? folderIndex.FolderFor(projectId, current.Id) ?? Guid.Empty : Guid.Empty);
+            folder.SelectedItem = options.FirstOrDefault(f => f.Id == existing) ?? options[0];
+            folderRow.IsVisible = projectId != Guid.Empty;
+        }
+        UpdateFolders(true);
+        project.SelectionChanged += (_, _) => UpdateFolders();
+        var originalFolder = (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty;
         var name = new TextBox { Text = current?.Name ?? key?.FileName, Watermark = Ui.Text("Название записи") };
         var favorite = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Bottom, IsChecked = info.Favorite };
         var login = new TextBox { Text = info.Login };
@@ -220,7 +241,7 @@ internal sealed partial class StudioWindow
         TextBox[] inputs = [name, login, service, purpose, scopes, algorithm, publicKey, expires, note,
             secret, passphrase, privateNote];
         var initial = inputs.Select(box => box.Text ?? "").ToArray();
-        hasChanges = () => readTags() != originalTags || project.SelectedIndex != originalProject ||
+        hasChanges = () => readTags() != originalTags || project.SelectedIndex != originalProject || (folder.SelectedItem as FolderChoice)?.Id != originalFolder ||
             favorite.IsChecked != info.Favorite || clearNote.IsChecked == true || clearPhrase.IsChecked == true ||
             inputs.Where((box, i) => (box.Text ?? "") != initial[i]).Any();
         if (key != null)
@@ -290,14 +311,14 @@ internal sealed partial class StudioWindow
                 PrivateNote = Input(privateNote, SecretField.PrivateNote, clearNote.IsChecked == true)
             };
             Guid[] links = current != null ? manager.Related(current.Id) : parent == null ? [] : [parent.Id];
-            var saved = manager.SaveEntry(entry, links, newAsChild);
+            var saved = manager.SaveEntry(entry, links, newAsChild, folderId: (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty);
             Clear();
             if (manager.CurrentProject is { } active && !active.Entries.Contains(saved.Id))
                 manager.SelectProject(saved.Project.Length == 0 ? Guid.Empty : manager.Projects.Single(p => p.Named(saved.Project)).Id);
             (onSaved ?? PersonalSecrets)(saved);
             status.Text = Ui.Text("Запись сохранена.");
         }
-        Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проект"), project),
+        Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проект"), project), folderRow,
             Labeled(Ui.Text("Действует до"), expires), tags,
             Labeled(Ui.Text("Заметка"), note), Labeled(Ui.Text("Защищённая заметка"), privateNote), clearNote,
             Row(LocalAction(Ui.Text(parent == null ? "Сохранить запись" : "Сохранить и связать"), Save, "accent"),

@@ -33,6 +33,16 @@ public sealed class WindowsLockCheck : Application
         {
             try
             {
+                if (desktop.Args?.Contains("--windows-updates") == true)
+                {
+                    await UpdateWindowTests.Check(desktop, directory.FullName);
+                    return;
+                }
+                if (desktop.Args?.Contains("--windows-folders") == true)
+                {
+                    await FolderWindowTests.Check(desktop, window, manager, directory.FullName);
+                    return;
+                }
                 var sizeDir = Directory.CreateDirectory(Path.Combine(directory.FullName, "window-size")).FullName;
                 StudioWindow TestWindow() => new(new SecretManager(Path.Combine(sizeDir, "vault.bin")), sizeDir)
                     { ShowInTaskbar = false };
@@ -244,8 +254,15 @@ public sealed class WindowsLockCheck : Application
                 void Navigate(string name) => Nav(name).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 async Task Idle() => await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 using var releases = new HttpClient(new ReleaseStub(200, "v99.10.0"));
+                using var failedCheck = new HttpClient(new ReleaseStub(500, ""));
+                window.UpdateClient = failedCheck;
+                Click("Проверить обновления"); await Idle();
+                var checkMessage = window.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.Text == "Не удалось проверить обновления. Попробуйте позже.");
+                if (!checkMessage.Classes.Contains("error")) throw new Exception("Missing update error style");
                 window.UpdateClient = releases;
                 Click("Проверить обновления"); await Idle();
+                if (checkMessage.Classes.Contains("error")) throw new Exception("Stale update error style");
                 if (Named("Открыть релиз") is not HyperlinkButton { IsVisible: true } update ||
                     update.NavigateUri?.AbsoluteUri != "https://github.com/skopka/studio/releases/tag/v99.10.0")
                     throw new Exception("Update link missing");

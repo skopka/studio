@@ -80,7 +80,8 @@ internal sealed partial class SecretManager(string path) : IDisposable
     private static bool IsAgeKey(string key) =>
         Regex.IsMatch(key, @"\AAGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}\z");
 
-    public SecretTitle SaveEntry(ProjectSecret entry, IEnumerable<Guid> related, bool newAsChild = true, bool restoring = false)
+    public SecretTitle SaveEntry(ProjectSecret entry, IEnumerable<Guid> related, bool newAsChild = true, bool restoring = false,
+        Guid? folderId = null)
     {
         var library = Session.Library;
         var title = entry.Title with { Name = entry.Title.Name.Trim(), Project = entry.Title.Project.Trim() };
@@ -91,12 +92,17 @@ internal sealed partial class SecretManager(string path) : IDisposable
         var project = library.Projects.FirstOrDefault(p => p.Named(title.Project));
         if (project == null && StudioProject.IsReserved(title.Project))
             throw new InvalidOperationException(Ui.Text("Это название используется системным фильтром."));
-        bool SameGroup(SecretTitle other) => title.Project.Length == 0
-            ? other.Project.Length == 0 : project?.Entries.Contains(other.Id) == true;
-        if (library.Secrets.Any(e => SameGroup(e.Title) && e.Title.Id != title.Id &&
-            e.Title.Name.Equals(title.Name, StringComparison.OrdinalIgnoreCase)) &&
-            (existing == null || existing.Title.Name != title.Name || existing.Title.Project != title.Project))
-            throw new InvalidOperationException(Ui.Text("В проекте уже есть запись с таким названием."));
+        if (existing == null || existing.Title.Name != title.Name || existing.Title.Project != title.Project)
+        {
+            var index = new FolderIndex(library.Folders);
+            var target = folderId == Guid.Empty ? null : folderId ?? index.FolderFor(project?.Id ?? Guid.Empty, title.Id);
+            bool SameGroup(SecretTitle other) => title.Project.Length == 0 ? other.Project.Length == 0 :
+                project != null && project.Entries.Contains(other.Id) && index.FolderFor(project.Id, other.Id) == target;
+            if (library.Secrets.Any(e => e.Title.Id != title.Id &&
+                e.Title.Name.Equals(title.Name, StringComparison.OrdinalIgnoreCase) && SameGroup(e.Title)))
+                throw new InvalidOperationException(Ui.Text(target == null ? "В проекте уже есть запись с таким названием." :
+                    "В папке уже есть запись с таким названием."));
+        }
         title = title with { Project = project?.Name ?? title.Project };
         if (title.Kind == SecretKind.Age)
         {
@@ -117,11 +123,18 @@ internal sealed partial class SecretManager(string path) : IDisposable
             entry = entry with { History = changed ? existing.History.Prepend(prior).Take(SecretRevision.Limit).ToArray() : existing.History };
             if (!changed && title.Project == existing.Title.Project) entry = entry with { Details = existing.Details };
         }
-        SaveWithProjects(library.AssignPrimary(title, existing?.Title.Project) with
+        var updated = library.AssignPrimary(title, existing?.Title.Project) with
         {
             Secrets = [..library.Secrets.Where(e => e.Title.Id != title.Id), entry],
             Links = ReplaceLinks(library, title.Id, related, existing == null && newAsChild)
-        });
+        };
+        if (folderId.HasValue && (folderId != Guid.Empty || title.Project.Length > 0))
+        {
+            var destination = updated.Projects.FirstOrDefault(p => p.Named(title.Project))
+                ?? throw new InvalidOperationException(Ui.Text("Проверьте проект и папку записи."));
+            updated = updated.Place(title.Id, destination.Id, folderId);
+        }
+        SaveWithProjects(updated);
         return title;
     }
 

@@ -1,5 +1,8 @@
 namespace Skopka.Studio;
 
+internal sealed class ProjectSelectionException(Exception cause) : IOException(
+    Ui.Text("Не удалось сохранить выбор проекта. Проверьте права на запись и убедитесь, что projects.json не занят другой программой."), cause);
+
 internal sealed record StudioProject(Guid Id, string Name, string Description = "", string Color = "#43B79B")
 {
     // A null selection means all projects. The empty UUID is reserved for this computed filter.
@@ -72,7 +75,7 @@ internal sealed partial record Library
     {
         var byEntry = ByEntry(projects);
         var entries = Secrets.Select(e => e with { Title = ResolveTitle(e.Title, byEntry) }).ToArray();
-        return this with { Projects = projects, Secrets = entries };
+        return this with { Projects = projects, Secrets = entries, Folders = FolderIndex.Restrict(Folders, projects) };
     }
 }
 
@@ -100,7 +103,11 @@ internal sealed partial class SecretManager
     {
         if (id.HasValue && id != Guid.Empty && !store.Catalog.Projects.Any(p => p.Id == id))
             throw new InvalidOperationException(Ui.Text("Проект не найден."));
-        store.Write(store.Catalog with { SelectedProject = id });
+        try { store.Write(store.Catalog with { SelectedProject = id }); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ProjectSelectionException(ex);
+        }
     }
 
     private void SaveWithProjects(Library library)
@@ -187,7 +194,18 @@ internal sealed partial class SecretManager
                 Files = target.Files.Union(source.Files).ToArray()
             };
         }
-        if (IsOpen) SaveWithProjects(Session.Library.WithProjects(remaining));
+        if (IsOpen)
+        {
+            var original = Session.Library;
+            var updated = original.WithProjects(remaining);
+            if (moveTo is Guid destination && destination != Guid.Empty)
+            {
+                var moved = original.Folders.Where(f => f.ProjectId == id)
+                    .Select(f => f with { ProjectId = destination }).ToArray();
+                updated = updated with { Folders = MergeFolders(updated.Folders, moved, null, [], [], default).Default };
+            }
+            SaveWithProjects(updated);
+        }
         else store.Save(remaining, AllFiles);
     }
 

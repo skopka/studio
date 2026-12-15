@@ -86,7 +86,10 @@ internal sealed partial class StudioWindow : Window
     private StackPanel body = new();
     private bool busy;
 
-    public StudioWindow() : this(new SecretManager(Path.Combine(SettingsDirectory, "vault.bin"))) { }
+    public StudioWindow() : this(new SecretManager(Path.Combine(SettingsDirectory, "vault.bin")))
+    {
+        EnableStartupUpdateCheck();
+    }
 
     private readonly string preferences;
 
@@ -193,6 +196,21 @@ internal sealed partial class StudioWindow : Window
 
     private static TextBlock Label(string text, int size = 15) =>
         new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
+
+    private static TextBlock ErrorLabel(string text, int size = 15)
+    {
+        var label = Label(text, size);
+        label.Classes.Add("error");
+        return label;
+    }
+
+    private static void SetMessage(TextBlock target, string text, bool error = false)
+    {
+        target.Classes.Set("error", error);
+        target.Text = text;
+    }
+
+    private void SetStatus(string text, bool error = false) => SetMessage(status, text, error);
 
     private Button Action(string title, Func<Task> run, string? role = null)
     {
