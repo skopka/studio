@@ -173,9 +173,10 @@ internal sealed partial class StudioWindow
         clearPhrase.IsCheckedChanged += (_, _) => passphrase.IsEnabled = clearPhrase.IsChecked != true;
         if (current != null)
         {
-            secret.Watermark = Ui.Text("Оставьте пустым, чтобы сохранить текущее значение");
-            if (clearPhrase.IsVisible) passphrase.Watermark = secret.Watermark;
-            if (clearNote.IsVisible) privateNote.Watermark = secret.Watermark;
+            var keep = Ui.Text("Оставьте пустым, чтобы сохранить текущее значение");
+            if (type != SecretKind.Login || manager.HasValue(current.Id, SecretField.Value)) secret.Watermark = keep;
+            if (clearPhrase.IsVisible) passphrase.Watermark = keep;
+            if (clearNote.IsVisible) privateNote.Watermark = keep;
         }
         if (parent != null) panel.Children.Add(Label(Ui.Text(newAsChild ? "Родительская запись" : "Дочерняя запись") + " · " + parent));
         var specific = new StackPanel { Spacing = 12 };

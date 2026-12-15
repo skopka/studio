@@ -1675,7 +1675,7 @@ public sealed class WindowsLockCheck : Application
                 if (!ProjectNameOnly("Work") || !ProjectNameOnly("Без проекта") || !ProjectNameOnly("Все проекты"))
                     throw new Exception("Unexpected project counters");
                 var loginId = manager.FindSecrets("Work", "GitLab").Single().Id;
-                var subset = manager.SaveProject(new StudioProject(Guid.Empty, "Subset") { Entries = [loginId] });
+                var subset = manager.SaveProject(new StudioProject(Guid.Empty, "Subset", Color: "#5595E8") { Entries = [loginId] });
                 var loose = manager.AddSecret("", "Unassigned token", "test-token");
                 await ChooseProjectItem("Все проекты");
                 async Task ChooseFilter(string name, string option)
@@ -1688,9 +1688,41 @@ public sealed class WindowsLockCheck : Application
                     check.IsChecked = check.IsChecked != true;
                     flyout.Hide(); await Idle();
                 }
+                void CheckSharedProject(params string[] expected)
+                {
+                    var row = Field<ListBox>("Записи").Items.OfType<ListBoxItem>()
+                        .Single(r => r.Tag is SecretTitle t && t.Id == loginId);
+                    var cell = ((Grid)row.Content!).Children[1];
+                    var colors = expected.Select(n => Color.Parse(manager.Projects.Single(p => p.Name == n).Color)).ToArray();
+                    if (expected.Length == 1)
+                    {
+                        if (cell is not TextBlock label || label.Text != expected[0] ||
+                            row.BorderBrush is not ISolidColorBrush solid || solid.Color != colors[0])
+                            throw new Exception("Incorrect single project name or stripe");
+                        return;
+                    }
+                    if (cell is not Grid heading || ((TextBlock)heading.Children[0]).Text != expected[0] ||
+                        ((TextBlock)heading.Children[1]).Text != "+" + (expected.Length - 1) ||
+                        ToolTip.GetTip(cell) is not StackPanel tip || tip.Children.Count != expected.Length ||
+                        row.BorderBrush is not LinearGradientBrush stripe || stripe.GradientStops.Count != expected.Length * 2)
+                        throw new Exception("Shared project summary missing");
+                    for (int i = 0; i < expected.Length; i++)
+                    {
+                        var line = (Grid)tip.Children[i];
+                        var first = stripe.GradientStops[2 * i];
+                        var last = stripe.GradientStops[2 * i + 1];
+                        if (((TextBlock)line.Children[1]).Text != expected[i] ||
+                            ((Border)line.Children[0]).Background is not ISolidColorBrush dot || dot.Color != colors[i] ||
+                            first.Color != colors[i] || last.Color != colors[i] ||
+                            first.Offset != (double)i / expected.Length || last.Offset != (double)(i + 1) / expected.Length)
+                            throw new Exception("Shared project tooltip and stripe disagree");
+                    }
+                }
+                CheckSharedProject("Work", "Subset");
                 var filteredRows = Field<ListBox>("Записи");
                 await ChooseFilter("Фильтр по проекту", "Subset");
                 if (filteredRows.ItemCount != 1) throw new Exception("Secondary project membership not found");
+                CheckSharedProject("Subset");
                 Field<CheckBox>("Включая связанные").IsChecked = true; await Idle();
                 if (filteredRows.ItemCount != 2) throw new Exception("Missing related entry");
                 await ChooseFilter("Фильтр по проекту", "Без проекта");
@@ -1705,6 +1737,7 @@ public sealed class WindowsLockCheck : Application
                 await ChooseProjectItem("Subset");
                 if (Field<Button>("Фильтр по проекту").IsEnabled || Field<ListBox>("Записи").ItemCount != 1)
                     throw new Exception("Global project did not lock table filter");
+                CheckSharedProject("Subset");
                 Field<CheckBox>("Включая связанные").IsChecked = true; await Idle();
                 if (Field<ListBox>("Записи").ItemCount != 2 || manager.CurrentProject?.Id != subset.Id)
                     throw new Exception("Linked records changed global selection");
@@ -1721,6 +1754,8 @@ public sealed class WindowsLockCheck : Application
                 var original = Nav("Добавить запись");
                 await ChooseProjectItem("Создать проект");
                 if (Active() == window || !Field<TextBox>("Название проекта").IsFocused) throw new Exception("Missing project dialog focus");
+                if (!manager.IsOpen || Active().GetVisualDescendants().OfType<CheckBox>().Any(c => c.Tag is Guid))
+                    throw new Exception("New project should not list existing secrets");
                 Click("Отмена"); await Idle();
                 await ChooseProjectItem("Создать проект");
                 Field<TextBox>("Название проекта").Text = "Work";
@@ -1782,6 +1817,16 @@ public sealed class WindowsLockCheck : Application
                 Click("Да"); await Idle();
                 if (manager.AllTitles.Any(t => t.Name == "Unsaved")) throw new Exception("Discard saved the draft");
                 Console.WriteLine("PASS: unsaved edits, cancel, close, navigation and project switching");
+                await ChooseProjectItem("Управление проектами");
+                window.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content, "Изменить"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Idle();
+                var editingProject = manager.Projects.Single(p => p.Name == Field<TextBox>("Название проекта").Text);
+                var member = Active().GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, loginId));
+                if (member.IsChecked != editingProject.Entries.Contains(loginId)) throw new Exception("Project membership mismatch");
+                Click("Отмена"); await Idle();
+                Navigate("Мои секреты"); await Idle();
+                Console.WriteLine("PASS: project creation omits secrets, edit shows current membership");
                 await ChooseProjectItem("Work");
                 if (manager.CurrentProject?.Name != "Work" || manager.FindSecrets(null, "").Length != 2)
                     throw new Exception("Project selector failed");
@@ -1795,6 +1840,8 @@ public sealed class WindowsLockCheck : Application
                 Click("Создать проект"); await Idle();
                 if (Active().GetVisualDescendants().OfType<CheckBox>().Any(c => c.Content?.ToString()?.Contains("GitLab") == true))
                     throw new Exception("Locked project exposed secret names");
+                if (Active().GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("изменить состав секретов") == true))
+                    throw new Exception("New project asked to unlock secrets");
                 Field<TextBox>("Название проекта").Text = "Offline";
                 Click("Сохранить"); await Idle();
                 if (manager.IsOpen || manager.CurrentProject?.Name != "Work" || !manager.Projects.Any(p => p.Name == "Offline"))

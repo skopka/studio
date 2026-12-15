@@ -460,8 +460,10 @@ internal sealed partial class StudioWindow
                 {
                     var project = ProjectName(t);
                     var owner = byName.GetValueOrDefault(project, unassigned);
-                    var folder = folderIndex.FolderFor(owner.Id, t.Id);
-                    var color = owner.Color;
+                    // Keep the displayed project first in the stripe and hover list.
+                    StudioProject[] shown = chosenProjects.Count == 1 || owner.Id == Guid.Empty
+                        ? [owner]
+                        : [owner, .. memberships[t.Id].Where(p => p.Id != owner.Id)];
                     var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + t.Name);
                     var menu = new MenuFlyout();
                     copy.ContextFlyout = menu;
@@ -484,10 +486,10 @@ internal sealed partial class StudioWindow
                     return new ListBoxItem
                     {
                         Tag = t, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                        BorderThickness = new Thickness(4, 0, 0, 0), BorderBrush = Brush.Parse(color),
+                        BorderThickness = new Thickness(4, 0, 0, 0), BorderBrush = ProjectStripe(shown),
                         Padding = new Thickness(10, 4, 8, 4),
                         Content = SecretColumns((favorites.Contains(t.Id) ? "★  " : "") + t.Name,
-                            project, KindName(t.Kind), tagIndex[t.Id], actions, folderIndex, folder)
+                            ProjectCell(shown, t.Id, folderIndex), KindName(t.Kind), tagIndex[t.Id], actions)
                     };
                 }).ToArray();
             syncing = true;
@@ -580,31 +582,78 @@ internal sealed partial class StudioWindow
 
     private static Grid ColumnGrid() => new() { ColumnDefinitions = new ColumnDefinitions("1.3*,1*,1.05*,1.55*,70"), ColumnSpacing = 10 };
 
-    private static Grid SecretColumns(string name, string project, string type, string[] tags, Control actions,
-        FolderIndex index, Guid? folder)
+    private static IBrush ProjectStripe(StudioProject[] projects)
+    {
+        if (projects.Length == 1) return Brush.Parse(projects[0].Color);
+        var stripe = new LinearGradientBrush
+        {
+            StartPoint = RelativePoint.TopLeft,
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative)
+        };
+        // Paired stops at each boundary give solid, equally sized segments.
+        for (int i = 0; i < projects.Length; i++)
+        {
+            var color = Color.Parse(projects[i].Color);
+            stripe.GradientStops.Add(new GradientStop(color, (double)i / projects.Length));
+            stripe.GradientStops.Add(new GradientStop(color, (double)(i + 1) / projects.Length));
+        }
+        return stripe;
+    }
+
+    private static TextBlock TableLabel(string text, int size = 14)
+    {
+        var label = Label(text, size);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        return label;
+    }
+
+    private static Control ProjectCell(StudioProject[] projects, Guid entry, FolderIndex index)
+    {
+        var primary = projects[0];
+        string Location(StudioProject project) => index.FolderFor(project.Id, entry) is Guid folder
+            ? project.Name + " › " + index.Path(folder) : project.Name;
+        Control content = TableLabel(primary.Name);
+        if (projects.Length > 1)
+        {
+            var count = TableLabel("+" + (projects.Length - 1), 12);
+            count.FontWeight = FontWeight.SemiBold;
+            var heading = Pair(content, count, "*,Auto");
+            heading.ColumnSpacing = 6;
+            heading.HorizontalAlignment = HorizontalAlignment.Left;
+            content = heading;
+        }
+        if (index.FolderFor(primary.Id, entry) is Guid id)
+        {
+            var location = TableLabel(index[id].Name, 12);
+            location.Classes.Add("secondary");
+            content = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { content, location } };
+        }
+        if (projects.Length == 1) ToolTip.SetTip(content, Location(primary));
+        else
+        {
+            var tip = new StackPanel { Spacing = 6, MaxWidth = 360 };
+            foreach (var project in projects)
+                tip.Children.Add(Pair(ColorDot(project.Color), Label(Location(project), 14), "Auto,*"));
+            ToolTip.SetTip(content, tip);
+            AutomationProperties.SetName(content, string.Join(", ", projects.Select(Location)));
+        }
+        return content;
+    }
+
+    private static Grid SecretColumns(string name, Control project, string type, string[] tags, Control actions)
     {
         var row = ColumnGrid();
-        var labels = new[] { name, project, type };
-        for (int i = 0; i < labels.Length; i++)
-        {
-            var cell = Label(labels[i], 14);
-            cell.VerticalAlignment = VerticalAlignment.Center;
-            cell.TextWrapping = TextWrapping.NoWrap;
-            cell.TextTrimming = TextTrimming.CharacterEllipsis;
-            Control content = cell;
-            if (i == 1 && folder is Guid id)
-            {
-                var location = Label(index[id].Name, 12);
-                location.Classes.Add("secondary");
-                location.TextWrapping = TextWrapping.NoWrap;
-                location.TextTrimming = TextTrimming.CharacterEllipsis;
-                content = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { cell, location } };
-                ToolTip.SetTip(content, project + " › " + index.Path(id));
-            }
-            else ToolTip.SetTip(cell, labels[i]);
-            Grid.SetColumn(content, i);
-            row.Children.Add(content);
-        }
+        var title = TableLabel(name);
+        var kind = TableLabel(type);
+        ToolTip.SetTip(title, name);
+        ToolTip.SetTip(kind, type);
+        Grid.SetColumn(project, 1);
+        Grid.SetColumn(kind, 2);
+        row.Children.Add(title);
+        row.Children.Add(project);
+        row.Children.Add(kind);
         var badges = TableTags(tags);
         Grid.SetColumn(badges, 3);
         row.Children.Add(badges);
@@ -680,16 +729,16 @@ internal sealed partial class StudioWindow
     private sealed record EntryField(string Name, string? Text, SecretField? Protected = null);
 
     private IEnumerable<EntryField> EntryFields(SecretTitle title) =>
-        EntryFields(title, manager.Details(title.Id), manager.HasValue(title.Id, SecretField.Passphrase),
-            manager.HasValue(title.Id, SecretField.PrivateNote));
+        EntryFields(title, manager.Details(title.Id), title.Kind != SecretKind.Login || manager.HasValue(title.Id, SecretField.Value),
+            manager.HasValue(title.Id, SecretField.Passphrase), manager.HasValue(title.Id, SecretField.PrivateNote));
 
-    private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool phrase, bool note)
+    private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool hasValue, bool phrase, bool note)
     {
         if (info.Login.Length > 0) yield return new(Ui.Text("Логин"), info.Login);
         if (info.Algorithm.Length > 0) yield return new(Ui.Text("Алгоритм"), info.Algorithm);
         if (info.PublicKey.Length > 0) yield return new(Ui.Text("Публичный ключ"), info.PublicKey);
         else if (title.Kind is SecretKind.Ssh or SecretKind.Age) yield return new(Ui.Text("Публичный ключ"), null);
-        yield return new(ValueName(title.Kind), null, SecretField.Value);
+        if (hasValue) yield return new(ValueName(title.Kind), null, SecretField.Value);
         if (phrase)
             yield return new(Ui.Text("Парольная фраза"), null, SecretField.Passphrase);
         if (info.Service.Length > 0) yield return new(Ui.Text("Сервис / URL"), info.Service);

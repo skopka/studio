@@ -53,10 +53,91 @@ internal sealed partial class Vault
     }
 }
 
+internal enum KeePassSkipReason { Empty, ExistingId, ExistingAgeKey, RepeatedAgeKey }
+internal sealed record KeePassSkip(Guid Id, string Name, string[] Groups, KeePassSkipReason Reason);
+
+[Flags]
+internal enum KeePassFields { None = 0, Login = 1, Password = 2, Url = 4, Note = 8, NoteContent = 16 }
+
+// Keep values out of the item metadata. The preview reads each side from the import plan.
+internal sealed record KeePassChange(Guid Id, string LocalName, string Project, string SourceName, string[] Groups,
+    KeePassFields Fields, KeePassFields Clears, KeePassFields Required)
+{
+    internal static KeePassChange? Compare(ProjectSecret current, ProjectSecret source, string[] groups)
+    {
+        var kind = current.Title.Kind;
+        if (kind != source.Title.Kind || kind is not (SecretKind.Login or SecretKind.Note)) return null;
+        var fields = KeePassFields.None;
+        var clears = KeePassFields.None;
+        var required = KeePassFields.None;
+        void CompareText(KeePassFields field, string oldText, string newText)
+        {
+            if (oldText == newText) return;
+            fields |= field;
+            if (string.IsNullOrWhiteSpace(newText)) clears |= field;
+        }
+        var local = current.Details;
+        var incoming = source.Details;
+        CompareText(KeePassFields.Login, local.Login, incoming.Login);
+        CompareText(KeePassFields.Url, local.Service, incoming.Service);
+        CompareText(KeePassFields.Note, local.Note, incoming.Note);
+        if (source.Value.Length > 0 && current.Value != source.Value)
+            fields |= kind == SecretKind.Login ? KeePassFields.Password : KeePassFields.NoteContent;
+        if (fields == KeePassFields.None) return null;
+        if (kind == SecretKind.Login && current.Value.Length == 0)
+        {
+            if (!string.IsNullOrWhiteSpace(local.Login)) required |= KeePassFields.Login;
+            if (!string.IsNullOrWhiteSpace(local.Service)) required |= KeePassFields.Url;
+        }
+        return new(current.Title.Id, current.Title.Name, current.Title.Project, source.Title.Name, groups,
+            fields, clears, required);
+    }
+
+    // A login without a password must keep at least a username or URL.
+    internal bool KeepsContent(KeePassFields selected) => Required == KeePassFields.None ||
+        (Required & ~selected) != 0 ||
+        (selected & ~Clears & (KeePassFields.Login | KeePassFields.Url | KeePassFields.Password)) != 0;
+
+    internal ProjectSecret Apply(ProjectSecret current, ProjectSecret source, KeePassFields selected, DateTimeOffset now)
+    {
+        if (selected == KeePassFields.None || (selected & ~Fields) != 0 || !KeepsContent(selected))
+            throw VaultArchive.Invalid();
+        var local = current.Details;
+        var incoming = source.Details;
+        var next = current with
+        {
+            Value = (selected & (KeePassFields.Password | KeePassFields.NoteContent)) != 0 ? source.Value : current.Value,
+            Details = local with
+            {
+                Login = selected.HasFlag(KeePassFields.Login) ? incoming.Login : local.Login,
+                Service = selected.HasFlag(KeePassFields.Url) ? incoming.Service : local.Service,
+                Note = selected.HasFlag(KeePassFields.Note) ? incoming.Note : local.Note,
+                Updated = now
+            }
+        };
+        return SecretRevision.Track(current, next, now);
+    }
+}
+
 // Neither the local PIN verifier nor the vault key is part of an export.
 internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, ProjectSecret[] Secrets, SecretLink[] Links)
 {
     public SecretFolder[] Folders { get; init; } = [];
+
+    // Only the import preview needs the original KeePass locations. Never serialize them.
+    internal KeePassSkip[] KeePassOmissions { get; init; } = [];
+    internal int KeePassSkipped => KeePassOmissions.Length;
+    internal Dictionary<Guid, string[]>? KeePassPaths { get; init; }
+    internal HashSet<Guid> KeePassNotesAsValue { get; init; } = [];
+    internal int KeePassGeneratedTitles { get; init; }
+
+    internal string? ImportBlockReason(bool replace)
+    {
+        if (KeePassSkipped == 0) return null;
+        if (Secrets.Length == 0)
+            return Ui.Text("База KeePass открыта. Вне корзины нет записей с логином, URL, паролем или заметкой.");
+        return replace ? Ui.Text("Для частичного импорта выберите «Дополнить хранилище».") : null;
+    }
 
     internal static InvalidDataException Invalid() => new(Ui.Text("Некорректный файл экспорта Studio."));
 
@@ -109,11 +190,13 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
         if (Secrets == null || Links == null || Projects == null || Files == null ||
             Secrets.Length > 50000 || Projects.Length > 50000 || Links.Length > 200000 || Files.Length > 200000 ||
             Secrets.Any(e => e?.Title == null || e.Title.Id == Guid.Empty || !Enum.IsDefined(e.Title.Kind) ||
-                string.IsNullOrWhiteSpace(e.Title.Name) || e.Title.Project == null || string.IsNullOrEmpty(e.Value) ||
-                e.Details == null || e.Passphrase == null || e.PrivateNote == null ||
+                string.IsNullOrWhiteSpace(e.Title.Name) || e.Title.Project == null || e.Details == null ||
+                !ProjectSecret.HasContent(e.Title.Kind, e.Value, e.Details.Login, e.Details.Service) ||
+                e.Passphrase == null || e.PrivateNote == null ||
                 e.History == null || e.History.Length > SecretRevision.Limit ||
                 e.History.Any(v => v == null || v.Id == Guid.Empty || v.Fields == null || v.Fields.Any(string.IsNullOrWhiteSpace) || string.IsNullOrWhiteSpace(v.Name) ||
-                    string.IsNullOrEmpty(v.Value) || v.Details == null || v.Passphrase == null || v.PrivateNote == null) ||
+                    v.Details == null || !ProjectSecret.HasContent(e.Title.Kind, v.Value, v.Details.Login, v.Details.Service) ||
+                    v.Passphrase == null || v.PrivateNote == null) ||
                 e.History.DistinctBy(v => v.Id).Count() != e.History.Length) ||
             Projects.Any(p => p == null || p.Entries == null)) throw Invalid();
         var ids = Secrets.Select(e => e.Title.Id).ToHashSet();
@@ -142,13 +225,29 @@ internal sealed partial class SecretManager
     }
 
     internal sealed record ImportPlan(object Revision, object Catalog, Library Default, Library? WithBindings,
-        int Imported, int Skipped, string[] Changes);
+        int Imported, int Skipped, string[] Changes)
+    {
+        internal KeePassSkip[] KeePassDuplicates { get; init; } = [];
+        internal Dictionary<Guid, (KeePassChange Change, ProjectSecret Current, ProjectSecret Source)> KeePassUpdates { get; init; } = [];
+    }
 
-    internal void ApplyImport(ImportPlan plan, bool restoreBindings)
+    internal void ApplyImport(ImportPlan plan, bool restoreBindings, IReadOnlyDictionary<Guid, KeePassFields>? updates = null)
     {
         if (!ReferenceEquals(plan.Revision, Session.Revision) || !ReferenceEquals(plan.Catalog, store.Catalog))
             throw new IOException(Ui.Text("Состояние хранилища изменилось."));
         var chosen = restoreBindings ? plan.WithBindings ?? throw VaultArchive.Invalid() : plan.Default;
+        if (updates is { Count: > 0 })
+        {
+            if (updates.Keys.Any(id => !plan.KeePassUpdates.ContainsKey(id))) throw VaultArchive.Invalid();
+            var now = DateTimeOffset.UtcNow;
+            var secrets = chosen.Secrets.Select(current =>
+            {
+                if (!updates.TryGetValue(current.Title.Id, out var fields)) return current;
+                var (change, _, source) = plan.KeePassUpdates[current.Title.Id];
+                return change.Apply(current, source, fields, now);
+            }).ToArray();
+            chosen = chosen with { Secrets = secrets };
+        }
         SaveWithProjects(chosen with { Links = CheckLinks(chosen.Links.ToList()) });
     }
 
@@ -170,6 +269,10 @@ internal sealed partial class SecretManager
         ProjectCatalog catalog, CancellationToken token)
     {
         archive.Validate();
+        if (archive.ImportBlockReason(replace) is string blocked)
+            throw new InvalidOperationException(blocked);
+        var duplicates = new List<KeePassSkip>();
+        var updates = new Dictionary<Guid, (KeePassChange Change, ProjectSecret Current, ProjectSecret Source)>();
         var entries = replace ? new Dictionary<Guid, ProjectSecret>() : local.Secrets.ToDictionary(e => e.Title.Id);
         var existing = entries.Keys.ToHashSet();
         var initialCount = entries.Count;
@@ -180,9 +283,33 @@ internal sealed partial class SecretManager
             token.ThrowIfCancellationRequested();
             var id = entry.Title.Id;
             if (entry.Title.Kind == SecretKind.Age && !IsAgeKey(entry.Value)) throw VaultArchive.Invalid();
-            if (entries.ContainsKey(id)) remap[id] = id;
+            void Match(Guid target, KeePassSkipReason reason)
+            {
+                remap[id] = target;
+                if (archive.KeePassPaths?.TryGetValue(id, out var path) == true)
+                    duplicates.Add(new(id, entry.Title.Name, path, reason));
+            }
+            if (entries.TryGetValue(id, out var current))
+            {
+                if (archive.KeePassPaths?.TryGetValue(id, out var path) == true)
+                {
+                    // For a new entry the reader protects standalone KeePass Notes as the main value.
+                    // For an existing login restore their original field, never the password.
+                    var source = current.Title.Kind == SecretKind.Login && archive.KeePassNotesAsValue.Contains(id)
+                        ? entry with { Title = entry.Title with { Kind = SecretKind.Login }, Value = "",
+                            Details = entry.Details with { Note = entry.Value } }
+                        : entry;
+                    if (KeePassChange.Compare(current, source, path) is { } change)
+                    {
+                        remap[id] = id;
+                        updates.Add(id, (change, current, source));
+                        continue;
+                    }
+                }
+                Match(id, KeePassSkipReason.ExistingId);
+            }
             else if (entry.Title.Kind == SecretKind.Age && ageKeys.TryGetValue(entry.Value, out var sameKey))
-                remap[id] = sameKey;
+                Match(sameKey, existing.Contains(sameKey) ? KeePassSkipReason.ExistingAgeKey : KeePassSkipReason.RepeatedAgeKey);
             else
             {
                 entries.Add(id, entry);
@@ -248,6 +375,10 @@ internal sealed partial class SecretManager
             .WithProjects(projects.ToArray());
         var importedCount = entries.Count - initialCount;
         return new(revision, catalog, merged.WithProjects(safeProjects), alternate,
-            importedCount, archive.Secrets.Length - importedCount, changes.ToArray());
+            importedCount, archive.Secrets.Length - importedCount, changes.ToArray())
+        {
+            KeePassDuplicates = duplicates.ToArray(),
+            KeePassUpdates = updates
+        };
     }
 }

@@ -70,47 +70,60 @@ internal static partial class TransferFormats
         finally { File.Delete(temp); }
     }
 
-    internal sealed record KeePassGroup(string Name, ProjectSecret[] Entries, KeePassGroup[] Groups);
+    internal sealed record KeePassOmission(Guid Id, string Name);
+    internal sealed record KeePassGroup(string Name, ProjectSecret[] Entries, KeePassGroup[] Groups,
+        KeePassOmission[] Omissions, int GeneratedTitles = 0, Guid[]? NotesAsValue = null);
 
-    internal static KeePassGroup ReadKeePass(string path, string? password, CancellationToken token)
+    internal static KeePassGroup ReadKeePass(Kp.KdbxDatabase db, CancellationToken token)
     {
-        try
+        int entries = 0, groups = 0, generated = 0;
+        var notesAsValue = new List<Guid>();
+        KeePassGroup ReadGroup(Kp.Group group, int depth)
         {
-            if (password == null) throw VaultArchive.Invalid();
-            using var db = Kp.KdbxDatabase.OpenWithPassword(path, password, null, token);
-            int entries = 0, groups = 0;
-            KeePassGroup ReadGroup(Kp.Group group, int depth)
+            token.ThrowIfCancellationRequested();
+            if (depth > 65 || ++groups > 100001) throw VaultArchive.Invalid();
+            var results = new List<ProjectSecret>();
+            var omissions = new List<KeePassOmission>();
+            foreach (var e in group.Entries)
             {
                 token.ThrowIfCancellationRequested();
-                if (depth > 65 || ++groups > 100001) throw VaultArchive.Invalid();
-                var results = new List<ProjectSecret>();
-                foreach (var e in group.Entries)
+                if (++entries > 50000) throw VaultArchive.Invalid();
+                bool note = e.Password.Length == 0 && e.Notes.Length > 0;
+                if (!note && !ProjectSecret.HasContent(SecretKind.Login, e.Password, e.UserName, e.Url))
                 {
-                    token.ThrowIfCancellationRequested();
-                    bool note = e.Password.Length == 0;
-                    var row = new Row {
-                        ["id"] = e.Uuid.ToString(), ["name"] = e.Title, ["project"] = "",
-                        ["login"] = e.UserName, ["value"] = note ? e.Notes : e.Password,
-                        ["url"] = e.Url, ["note"] = note ? "" : e.Notes, ["tags"] = e.Tags
-                    };
-                    foreach (var (key, field) in e.Strings)
-                        if (key.StartsWith("Studio.", StringComparison.Ordinal) && Columns.Contains(key[7..]))
-                            row.TryAdd(key[7..], field.Value);
-                    row.TryAdd("kind", note ? "Note" : "Login");
-                    results.Add(FromRow(row));
-                    if (++entries > 50000) throw VaultArchive.Invalid();
+                    omissions.Add(new(e.Uuid, e.Title));
+                    continue;
                 }
-                return new(group.Name, results.ToArray(), group.Groups.Where(g => g.Uuid != db.Metadata.RecycleBinUuid)
-                    .Select(g => ReadGroup(g, depth + 1)).ToArray());
+                var title = e.Title;
+                if (string.IsNullOrWhiteSpace(title))
+                {
+                    // Never promote a login, URL or secret to a visible title.
+                    title = "KeePass " + e.Uuid.ToString("N")[..8];
+                    generated++;
+                }
+                var row = new Row {
+                    ["id"] = e.Uuid.ToString(), ["name"] = title, ["project"] = "",
+                    ["login"] = e.UserName, ["value"] = note ? e.Notes : e.Password,
+                    ["url"] = e.Url, ["note"] = note ? "" : e.Notes, ["tags"] = e.Tags
+                };
+                foreach (var (key, field) in e.Strings)
+                    if (key.StartsWith("Studio.", StringComparison.Ordinal) && Columns.Contains(key[7..]))
+                        row.TryAdd(key[7..], field.Value);
+                // A custom Studio.kind field must never turn notes into a replacement password.
+                if (note)
+                {
+                    if (!row.TryGetValue("kind", out var kind) || kind == nameof(SecretKind.Login))
+                        notesAsValue.Add(e.Uuid);
+                    row["kind"] = "Note";
+                }
+                else row.TryAdd("kind", "Login");
+                results.Add(FromRow(row));
             }
-            var root = ReadGroup(db.RootGroup, 0);
-            if (entries == 0) throw VaultArchive.Invalid();
-            return root;
+            return new(group.Name, results.ToArray(), group.Groups.Where(g => g.Uuid != db.Metadata.RecycleBinUuid)
+                .Select(g => ReadGroup(g, depth + 1)).ToArray(), omissions.ToArray());
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            throw new InvalidDataException(Ui.Text("Проверьте пароль и файл KDBX. Нужны записи с названием и паролем или заметкой."));
-        }
+        var root = ReadGroup(db.RootGroup, 0);
+        return root with { GeneratedTitles = generated, NotesAsValue = notesAsValue.ToArray() };
     }
 
     private static bool IsEnv(string text) => text.StartsWith('#') ||

@@ -41,7 +41,7 @@ internal static class FolderWindowTests
             bitmap.Save(Path.Combine(AppContext.BaseDirectory, name + ".png"));
         }
         manager.Create("disposable test password");
-        var source = FolderTests.KeePass(directory);
+        var source = FolderTests.KeePass(directory, includeBookmark: true);
         window.ImportFilePicker = () => Task.FromResult(source);
         window.Width = 1100;
         window.RequestedThemeVariant = ThemeVariant.Light;
@@ -57,16 +57,33 @@ internal static class FolderWindowTests
         await Preview("folder-import");
         await Press("Выбрать файл…");
         await WaitFor(() => Active().GetVisualDescendants().OfType<TextBox>()
-            .Any(c => AutomationProperties.GetName(c) == "Пароль файла экспорта"));
-        Field<TextBox>("Пароль файла экспорта").Text = FolderTests.Password;
+            .Any(c => AutomationProperties.GetName(c) == "Пароль базы KeePass"));
+        Field<TextBox>("Пароль базы KeePass").Text = "incorrect";
+        await Press("Просмотреть");
+        await WaitFor(() => Active().GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Text?.StartsWith("Не удалось открыть базу KeePass.") == true));
+        Field<TextBox>("Пароль базы KeePass").Text = FolderTests.Password;
         await Press("Просмотреть");
         await WaitFor(() => Active().Title == "Предпросмотр импорта");
         await Preview("folder-preview");
+        var skipped = Field<ListBox>("Пропущенные записи (1)");
+        await WaitFor(() => skipped.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Empty"));
+        var labels = skipped.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text).ToArray();
+        if (!labels.Contains("Логин, URL, пароль и заметка не заполнены.") ||
+            !labels.Any(t => t?.StartsWith("Work  ·  #") == true))
+            throw new Exception("Missing KeePass skip reason or location");
         if (manager.Projects.Length != 0 || !Active().GetVisualDescendants().OfType<TextBlock>()
             .Any(t => t.Text == "Будет добавлено папок: 4.")) throw new Exception("Preview mismatch");
         await Press("Импортировать");
         await WaitFor(() => Active() == window && manager.CurrentProject?.Name == "Infrastructure");
-        if (Field<ListBox>("Записи").ItemCount != 3) throw new Exception("Incorrect imported table");
+        var table = Field<ListBox>("Записи");
+        if (table.ItemCount != 4) throw new Exception("Incorrect imported table");
+        table.SelectedItem = table.Items.OfType<ListBoxItem>().Single(i => i.Tag is SecretTitle { Name: "Bookmark" });
+        await Idle();
+        if (Field<TextBox>("Сервис / URL").Text != "https://example.org" ||
+            window.GetVisualDescendants().OfType<TextBox>().Any(c => c.IsEffectivelyVisible && AutomationProperties.GetName(c) == "Пароль"))
+            throw new Exception("Bookmark should show the URL without a password mask");
+        await Press("Закрыть карточку");
         await Preview("folder-table");
         await Press("Дерево");
         var tree = Field<TreeView>("Дерево секретов");
@@ -116,7 +133,87 @@ internal static class FolderWindowTests
         Field<ComboBox>("Куда импортировать").SelectedIndex = 1;
         if (Field<ComboBox>("Проект назначения").SelectedItem is not StudioProject { Name: "Infrastructure" })
             throw new Exception("Current destination was not preselected");
+        async Task PreviewAgain()
+        {
+            await Press("Выбрать файл…");
+            await WaitFor(() => Active().GetVisualDescendants().OfType<TextBox>()
+                .Any(c => AutomationProperties.GetName(c) == "Пароль базы KeePass"));
+            Field<TextBox>("Пароль базы KeePass").Text = FolderTests.Password;
+            await Press("Просмотреть");
+            await WaitFor(() => Active().Title == "Предпросмотр импорта");
+        }
+        await PreviewAgain();
+        var repeated = Field<ListBox>("Пропущенные записи (5)");
+        if (repeated.Items.OfType<KeePassSkip>().Count(e => e.Reason == KeePassSkipReason.ExistingId) != 4)
+            throw new Exception("Duplicate entries missing from KeePass preview");
         await Press("Отмена");
+        Field<ComboBox>("Куда импортировать").SelectedIndex = 0;
+        await Idle();
+        Active().GetVisualDescendants().OfType<RadioButton>().Single(b => Equals(b.Content, "Заменить все секреты")).IsChecked = true;
+        await PreviewAgain();
+        if (Field<ListBox>("Пропущенные записи (1)").ItemCount != 1 ||
+            Active().GetVisualDescendants().OfType<Button>().Any(b => b.Content is "Заменить все секреты" or "Импортировать") ||
+            !Active().GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Для частичного импорта выберите «Дополнить хранилище»."))
+            throw new Exception("Partial replacement must have a read-only preview");
+        await Press("Закрыть");
+        var office = manager.AllTitles.Single(t => t.Name == "Office");
+        var changed = FolderTests.FieldUpdate(directory, office.Id);
+        window.ImportFilePicker = () => Task.FromResult(changed);
+        Field<ComboBox>("Куда импортировать").SelectedIndex = 1;
+        await PreviewAgain();
+        const string mask = "••••••••••••";
+        TextBox Cell(string label, bool incoming) =>
+            Field<TextBox>("Infrastructure / Office · " + label + (incoming ? " · Из KeePass" : " · Сейчас в Studio"));
+        async Task<Dictionary<string, CheckBox>> FieldOptions()
+        {
+            var list = Field<ListBox>("Записи с отличиями (1)");
+            await WaitFor(() => list.GetVisualDescendants().OfType<CheckBox>().Count() == 4);
+            var options = list.GetVisualDescendants().OfType<CheckBox>().ToDictionary(c => c.Content!.ToString()!);
+            var text = list.GetVisualDescendants().OfType<TextBox>().ToArray();
+            if (options.Values.Any(c => c.IsChecked == true) || text.Length != 8 ||
+                text.Any(box => !box.IsReadOnly || box.IsUndoEnabled || box.Text is "sample" or "replacement-password") ||
+                Cell("Логин", false).Text != "local-user" || Cell("Логин", true).Text != "incoming-user" ||
+                Cell("URL", false).Text != "https://example.org/local" || Cell("URL", true).Text != "https://example.org/incoming" ||
+                Cell("Заметка", false).Text != "local-note" || Cell("Заметка", true).Text != "incoming-note" ||
+                Cell("Пароль", false).Text != mask || Cell("Пароль", true).Text != mask)
+                throw new Exception("Incorrect or unmasked comparison values");
+            return options;
+        }
+        var update = await FieldOptions();
+        var local = Cell("Пароль", false);
+        var incoming = Cell("Пароль", true);
+        await Press("Показать · Infrastructure / Office · Пароль · Сейчас в Studio");
+        if (local.Text != "sample" || incoming.Text != mask) throw new Exception("Revealed the wrong side");
+        await Press("Показать · Infrastructure / Office · Пароль · Из KeePass");
+        if (local.Text != "sample" || incoming.Text != "replacement-password") throw new Exception("Cannot compare passwords");
+        await Press("Скрыть · Infrastructure / Office · Пароль · Сейчас в Studio");
+        if (local.Text != mask || incoming.Text != "replacement-password" || update["Пароль"].IsChecked == true)
+            throw new Exception("Password visibility affected selection or the other side");
+        await Press("Скрыть · Infrastructure / Office · Пароль · Из KeePass");
+        update["Логин"].IsChecked = true;
+        update["Пароль"].IsChecked = true;
+        update["Заметка"].IsChecked = true;
+        update["Заметка"].IsChecked = false;
+        await Idle();
+        await Preview("folder-field-update");
+        if (!Active().GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Text == "Добавить записей: 0. Обновить: 1. Пропустить совпадений: 0."))
+            throw new Exception("Wrong preview counts after selection");
+        await Press("Показать · Infrastructure / Office · Пароль · Из KeePass");
+        await Press("Отмена");
+        if (incoming.Text != mask || manager.ReadValue(office.Id) != "sample" || manager.History(office.Id).Length != 0)
+            throw new Exception("Cancelled field update applied");
+        await PreviewAgain();
+        update = await FieldOptions();
+        update["Логин"].IsChecked = true;
+        update["URL"].IsChecked = true;
+        update["Заметка"].IsChecked = true;
+        await Press("Импортировать");
+        await WaitFor(() => Active() == window);
+        if (manager.ReadValue(office.Id) != "sample" ||
+            manager.Details(office.Id) is not { Login: "incoming-user", Service: "https://example.org/incoming", Note: "incoming-note" } ||
+            manager.History(office.Id).Single().Fields.Length != 3)
+            throw new Exception("Selected fields were not versioned together");
         await Press("Дерево");
         tree = Field<TreeView>("Дерево секретов");
         Field<TextBox>("Поиск записей").Text = "Test folder";
@@ -129,8 +226,29 @@ internal static class FolderWindowTests
         await Press("Сохранить");
         await Press("Удалить папку");
         await Press("Удалить");
-        if (manager.Folders.Any(f => f.Id == added.Id) || manager.AllTitles.Length != 3 ||
+        if (manager.Folders.Any(f => f.Id == added.Id) || manager.AllTitles.Length != 4 ||
             manager.Folders.Single(f => f.Id == added.ParentId).Entries.Length != 1) throw new Exception("Delete lost the entry");
-        Console.WriteLine("PASS: native import dialog, preview, tree, subfolder creation, search, folder assignment and table selection");
+        var secure = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Infrastructure", "Private", SecretKind.Note),
+            "old-secure-text"), []);
+        var noteFile = Path.Combine(directory, "secure-comparison.kdbx");
+        using (var db = KeePassXC.Kdbx.KdbxDatabase.Create(FolderTests.Password))
+        {
+            db.RootGroup.AddEntry(new KeePassXC.Kdbx.Entry { Uuid = secure.Id, Title = "Private", Notes = "new-secure-text" });
+            db.SaveAs(noteFile);
+        }
+        window.ImportFilePicker = () => Task.FromResult(noteFile);
+        await Press("Импорт");
+        await PreviewAgain();
+        var notes = Field<ListBox>("Записи с отличиями (1)");
+        await WaitFor(() => notes.GetVisualDescendants().OfType<TextBox>().Count() == 2);
+        var currentNote = Field<TextBox>("Infrastructure / Private · Текст заметки · Сейчас в Studio");
+        var newNote = Field<TextBox>("Infrastructure / Private · Текст заметки · Из KeePass");
+        if (currentNote.Text != mask || newNote.Text != mask) throw new Exception("Unmasked protected note");
+        await Press("Показать · Infrastructure / Private · Текст заметки · Из KeePass");
+        if (currentNote.Text != mask || newNote.Text != "new-secure-text") throw new Exception("Incorrect note disclosure");
+        window.OnComputerLocked();
+        await WaitFor(() => Active() == window && !manager.IsOpen);
+        if (newNote.Text != mask) throw new Exception("Protected note left visible on session lock");
+        Console.WriteLine("PASS: native import dialog, side-by-side comparison, masking, lock, folders and selection");
     }
 }

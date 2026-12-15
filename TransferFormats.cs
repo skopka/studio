@@ -58,7 +58,8 @@ internal static partial class TransferFormats
         string Get(string key) => row.GetValueOrDefault(key, "");
         var project = Get("project").Trim();
         if (StudioProject.IsReserved(project) || !Enum.TryParse<SecretKind>(Get("kind"), true, out var kind) ||
-            !Enum.IsDefined(kind) || string.IsNullOrWhiteSpace(Get("name")) || Get("value").Length == 0)
+            !Enum.IsDefined(kind) || string.IsNullOrWhiteSpace(Get("name")) ||
+            !ProjectSecret.HasContent(kind, Get("value"), Get("login"), Get("url")))
             throw VaultArchive.Invalid();
         var id = Get("id") == "" ? Guid.NewGuid() : Guid.Parse(Get("id"));
         var now = DateTimeOffset.UtcNow;
@@ -363,11 +364,17 @@ internal sealed partial class SecretManager
             memberships.Add(project.Id, []);
             return project;
         }
-        void AddEntries(TransferFormats.KeePassGroup group, StudioProject? project)
+        // Preserve the source path even when importing without folders or into another project.
+        var paths = new Dictionary<Guid, string[]>();
+        var omissions = new List<KeePassSkip>();
+        void AddEntries(TransferFormats.KeePassGroup group, StudioProject? project, string[] path)
         {
+            foreach (var omitted in group.Omissions)
+                omissions.Add(new(omitted.Id, omitted.Name, path, KeePassSkipReason.Empty));
             foreach (var entry in group.Entries)
             {
                 token.ThrowIfCancellationRequested();
+                paths[entry.Title.Id] = path;
                 secrets.Add(entry with { Title = entry.Title with { Project = project?.Name ?? "", PrimaryProject = project?.Id ?? Guid.Empty } });
             }
             if (project != null)
@@ -375,7 +382,7 @@ internal sealed partial class SecretManager
                 memberships[project.Id].AddRange(group.Entries.Select(e => e.Title.Id));
             }
         }
-        void AddGroup(TransferFormats.KeePassGroup group, StudioProject project, Guid? parent)
+        void AddGroup(TransferFormats.KeePassGroup group, StudioProject project, Guid? parent, string[] parentPath)
         {
             token.ThrowIfCancellationRequested();
             Guid? folder = parent;
@@ -387,28 +394,39 @@ internal sealed partial class SecretManager
                 folders.Add(new SecretFolder(folder.Value, project.Id, parent, Unique(group.Name, names))
                     { Entries = group.Entries.Select(e => e.Title.Id).ToArray() });
             }
-            AddEntries(group, project);
-            foreach (var child in group.Groups) AddGroup(child, project, folder);
+            string[] path = [..parentPath, group.Name];
+            AddEntries(group, project, path);
+            foreach (var child in group.Groups) AddGroup(child, project, folder, path);
         }
         if (destination != null && destination.Id != Guid.Empty)
         {
             var project = new StudioProject(destination.Id, destination.Name, Color: destination.Color);
             projects.Add(project);
             memberships.Add(project.Id, []);
-            AddEntries(root, project);
-            foreach (var group in root.Groups) AddGroup(group, project, null);
+            AddEntries(root, project, []);
+            foreach (var group in root.Groups) AddGroup(group, project, null, []);
         }
         else
         {
-            AddEntries(root, null);
+            AddEntries(root, null, []);
             foreach (var group in root.Groups)
             {
                 var project = AddProject(group.Name);
-                AddEntries(group, project);
-                foreach (var child in group.Groups) AddGroup(child, project, null);
+                string[] path = [group.Name];
+                AddEntries(group, project, path);
+                foreach (var child in group.Groups) AddGroup(child, project, null, path);
             }
         }
-        var archive = new VaultArchive(projects.Select(p => p with { Entries = memberships[p.Id].ToArray() }).ToArray(), [], secrets.ToArray(), []) { Folders = folders.ToArray() };
+        if (secrets.Count == 0 && omissions.Count == 0)
+            throw new InvalidDataException(Ui.Text("База KeePass открыта. Вне корзины нет записей с логином, URL, паролем или заметкой."));
+        var archive = new VaultArchive(projects.Select(p => p with { Entries = memberships[p.Id].ToArray() }).ToArray(), [], secrets.ToArray(), [])
+        {
+            Folders = folders.ToArray(),
+            KeePassOmissions = omissions.ToArray(),
+            KeePassPaths = paths,
+            KeePassNotesAsValue = root.NotesAsValue?.ToHashSet() ?? [],
+            KeePassGeneratedTitles = root.GeneratedTitles
+        };
         archive.Validate();
         return archive;
     }

@@ -31,6 +31,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "package-version.txt"; DestDir: "{app}"; DestName: "studio.install"; Flags: ignoreversion
+Source: "languages\en.txt"; DestDir: "{app}"; DestName: "studio.language"; Languages: en; Flags: ignoreversion
+Source: "languages\ru.txt"; DestDir: "{app}"; DestName: "studio.language"; Languages: ru; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"
 Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks: desktopicon; Check: DesktopShortcutMissing

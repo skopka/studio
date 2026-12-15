@@ -5,7 +5,7 @@ internal static class FolderTests
 {
     internal const string Password = "sample-export-password";
 
-    internal static string KeePass(string directory)
+    internal static string KeePass(string directory, bool includeBookmark = false)
     {
         var path = Path.Combine(directory, "groups.kdbx");
         using var db = Kp.KdbxDatabase.Create(Password);
@@ -19,9 +19,15 @@ internal static class FolderTests
         work.AddGroup(new Kp.Group { Name = "Build / Deploy" });
         nested.AddGroup(new Kp.Group { Name = "Empty" });
         db.RootGroup.AddEntry(new Kp.Entry { Title = "Root", Password = "sample" });
-        work.AddEntry(new Kp.Entry { Title = "Office", Password = "sample" });
+        work.AddEntry(new Kp.Entry { Title = "Office", Password = "sample",
+            UserName = "local-user", Url = "https://example.org/local", Notes = "local-note" });
         nested.AddEntry(new Kp.Entry { Title = "Deploy", Password = "sample" });
         trash.AddEntry(new Kp.Entry { Title = "Removed", Password = "sample" });
+        if (includeBookmark)
+        {
+            work.AddEntry(new Kp.Entry { Title = "Bookmark", Url = "https://example.org" });
+            work.AddEntry(new Kp.Entry { Title = "Empty" });
+        }
         db.SaveAs(path);
         return path;
     }
@@ -40,8 +46,214 @@ internal static class FolderTests
         throw new Exception("Invalid folder operation was accepted");
     }
 
+    private static void CheckPasswordless(string dir, VaultArchive preview)
+    {
+        var sub = Directory.CreateDirectory(Path.Combine(dir, "passwordless")).FullName;
+        using var manager = new SecretManager(Path.Combine(sub, "vault.bin"));
+        manager.Create("temporary master password");
+        manager.Import(preview, false);
+        manager.Lock();
+        manager.Unlock("temporary master password");
+        foreach (var (name, login, url) in new[] { ("Bookmark", "", "https://example.org"),
+            ("Username", "alice", ""), ("Both", "bob", "https://example.org/b") })
+        {
+            var title = manager.AllTitles.Single(t => t.Name == name);
+            var details = manager.Details(title.Id);
+            if (title.Kind != SecretKind.Login || manager.HasValue(title.Id, SecretField.Value) ||
+                details.Login != login || details.Service != url)
+                throw new Exception("Lost passwordless KeePass login");
+        }
+        var link = manager.AllTitles.Single(t => t.Name == "Bookmark");
+        var edited = new ProjectSecret(link, "") { Details = manager.Details(link.Id) with { Service = "https://example.org/new" } };
+        manager.SaveEntry(edited, []);
+        manager.SaveEntry(edited with { Value = "later" }, []);
+        var previous = manager.History(link.Id).First();
+        if (manager.RevisionMetadata(link.Id, previous.Id).HasValue) throw new Exception("Invented password in history");
+        manager.RestoreRevision(link.Id, previous.Id);
+        if (manager.ReadValue(link.Id) != "") throw new Exception("Could not restore a passwordless login");
+        foreach (var format in new[] { TransferFormat.KeePass, TransferFormat.Studio })
+        {
+            var path = Path.Combine(sub, "export." + format.Extension());
+            manager.WriteTransfer(path, format, Password, null, false, format == TransferFormat.Studio, null);
+            var archive = manager.ReadTransfer(path, Password).Archive;
+            var saved = archive.Secrets.Single(e => e.Title.Name == "Bookmark");
+            if (saved.Title.Kind != SecretKind.Login || saved.Value != "" || saved.Details.Service != edited.Details.Service ||
+                archive.KeePassSkipped != 0 || archive.Secrets.Length != preview.Secrets.Length ||
+                (format == TransferFormat.Studio && !saved.History.Any(h => h.Value == "")))
+                throw new Exception("Incorrect passwordless export: " + format);
+        }
+        Reject(() => manager.SaveEntry(edited with { Details = new SecretDetails() }, []));
+        foreach (var kind in Enum.GetValues<SecretKind>().Where(k => k != SecretKind.Login))
+            Reject(() => manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Invalid", kind), "")
+                { Details = edited.Details }, []));
+        Console.WriteLine("PASS: KeePass username, URL and passwordless logins, editing, history and re-export");
+    }
+
+    private static void CheckAgeDuplicates(string dir, SecretManager manager)
+    {
+        var path = Path.Combine(dir, "duplicates.kdbx");
+        var key = "AGE-SECRET-KEY-1" + new string('A', 58);
+        using (var db = Kp.KdbxDatabase.Create(Password))
+        {
+            foreach (var name in new[] { "First", "Second" })
+            {
+                var item = new Kp.Entry { Title = name, Password = key };
+                item.Strings["Studio.kind"] = new Kp.EntryString { Value = "Age" };
+                db.RootGroup.AddEntry(item);
+            }
+            db.SaveAs(path);
+        }
+        var archive = manager.ReadTransfer(path, Password).Archive;
+        var repeated = manager.PlanImport(archive, false).KeePassDuplicates.Single();
+        if (repeated is not { Name: "Second", Reason: KeePassSkipReason.RepeatedAgeKey })
+            throw new Exception("Missing within-file age duplicate");
+        var local = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Local", SecretKind.Age), key), []);
+        var duplicates = manager.PlanImport(archive, false).KeePassDuplicates;
+        if (duplicates.Length != 2 || duplicates.Any(d => d.Reason != KeePassSkipReason.ExistingAgeKey) ||
+            System.Text.Json.JsonSerializer.Serialize(duplicates).Contains(key))
+            throw new Exception("Incorrect or unsafe age duplicate preview");
+        manager.DeleteEntry(local.Id);
+    }
+
+    internal static string FieldUpdate(string dir, Guid id)
+    {
+        var path = Path.Combine(dir, "changed.kdbx");
+        using var db = Kp.KdbxDatabase.Create(Password);
+        var group = new Kp.Group { Name = "Work" };
+        db.RootGroup.AddGroup(group);
+        group.AddEntry(new Kp.Entry { Uuid = id, Title = "Office", Password = "replacement-password",
+            UserName = "incoming-user", Url = "https://example.org/incoming", Notes = "incoming-note" });
+        db.SaveAs(path);
+        return path;
+    }
+
+    private static void CheckFieldUpdates(string dir)
+    {
+        var sub = Directory.CreateDirectory(Path.Combine(dir, "password-updates")).FullName;
+        using var manager = new SecretManager(Path.Combine(sub, "vault.bin"));
+        manager.Create("local master password");
+        var project = manager.SaveProject(new StudioProject(Guid.Empty, "Personal"));
+        var folder = manager.SaveFolder(project.Id, null, "Private");
+        var first = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, project.Name, "Local", SecretKind.Login), "old-password")
+        {
+            Details = new SecretDetails { Login = "local-user", Service = "https://example.org", Tags = "saved", Favorite = true },
+            PrivateNote = "local-note"
+        }, [], folderId: folder.Id);
+        SecretTitle Add(string name, string password) => manager.SaveEntry(
+            new ProjectSecret(new SecretTitle(Guid.Empty, project.Name, name, SecretKind.Login), password), []);
+        var second = Add("Second", "second-password");
+        var same = Add("Same", "same-password");
+        var empty = Add("Empty", "keep-password");
+        var note = Add("Note", "keep-note-password");
+        var token = manager.AddSecret(project.Name, "Token", "keep-token");
+        var details = manager.Details(first.Id);
+        var source = Path.Combine(sub, "updates.kdbx");
+        using (var db = Kp.KdbxDatabase.Create(Password))
+        {
+            void Entry(SecretTitle title, string password, string notes = "")
+            {
+                var item = new Kp.Entry { Uuid = title.Id, Title = "Remote " + title.Name,
+                    UserName = title == first || title == empty ? "remote-user" : "",
+                    Url = title == first ? "https://example.org/new" : "", Password = password, Notes = notes };
+                if (notes.Length > 0) item.Strings["Studio.kind"] = new Kp.EntryString { Value = "Login" };
+                db.RootGroup.AddEntry(item);
+            }
+            Entry(first, "new-password", "remote-note");
+            Entry(second, "other-password");
+            Entry(same, "same-password");
+            Entry(empty, "");
+            Entry(note, "", "never-a-password");
+            Entry(token, "not-a-token");
+            db.RootGroup.AddEntry(new Kp.Entry { Title = "Fresh", Password = "fresh-password" });
+            db.SaveAs(source);
+        }
+        var target = manager.ImportDestination(null, "Incoming");
+        var archive = manager.ReadTransfer(source, Password, destination: target).Archive;
+        var plan = manager.PlanImport(archive, false);
+        var changes = plan.KeePassUpdates.Values.Select(update => update.Change).ToArray();
+        const KeePassFields all = KeePassFields.Login | KeePassFields.Password | KeePassFields.Url | KeePassFields.Note;
+        if (plan.Imported != 1 || plan.Skipped != 6 || plan.KeePassDuplicates.Length != 2 || changes.Length != 4 ||
+            plan.KeePassUpdates[first.Id].Change is not { LocalName: "Local", SourceName: "Remote Local", Fields: all } ||
+            plan.KeePassUpdates[second.Id].Change.Fields != KeePassFields.Password ||
+            plan.KeePassUpdates[empty.Id].Change.Fields != KeePassFields.Login ||
+            plan.KeePassUpdates[note.Id].Change.Fields != KeePassFields.Note ||
+            manager.PlanImport(archive, true).KeePassUpdates.Count != 0 ||
+            manager.PlanImport(archive with { KeePassPaths = null }, false).KeePassUpdates.Count != 0)
+            throw new Exception("Incorrect per-field choices");
+        string metadata = System.Text.Json.JsonSerializer.Serialize(changes);
+        foreach (var value in new[] { "password", "remote-user", "example.org", "remote-note", "local-note" })
+            if (metadata.Contains(value)) throw new Exception("Field value exposed in preview metadata");
+        Reject(() => manager.ApplyImport(plan, false, new Dictionary<Guid, KeePassFields>
+            { [first.Id] = all, [token.Id] = KeePassFields.Password }));
+        Reject(() => manager.ApplyImport(plan, false, new Dictionary<Guid, KeePassFields>
+            { [first.Id] = all, [note.Id] = KeePassFields.Password }));
+        if (manager.ReadValue(first.Id) != "old-password" || manager.History(first.Id).Length != 0 ||
+            manager.AllTitles.Any(t => t.Name == "Fresh")) throw new Exception("Preview or invalid choice wrote changes");
+        manager.ApplyImport(plan, false);
+        if (manager.ReadValue(first.Id) != "old-password" || manager.History(first.Id).Length != 0)
+            throw new Exception("Default merge changed a password");
+        try { manager.ApplyImport(plan, false, new Dictionary<Guid, KeePassFields> { [first.Id] = KeePassFields.Password | KeePassFields.Url }); throw new Exception("Stale import accepted"); }
+        catch (IOException) { }
+        var next = manager.PlanImport(archive, false);
+        manager.ApplyImport(next, false, new Dictionary<Guid, KeePassFields> { [first.Id] = KeePassFields.Password | KeePassFields.Url });
+        manager.Lock();
+        manager.Unlock("local master password");
+        var old = manager.History(first.Id).Single();
+        if (manager.ReadValue(first.Id) != "new-password" || manager.HistoricalValue(first.Id, old.Id, SecretField.Value) != "old-password" ||
+            old.Fields is not ["Value", "Сервис / URL"] || manager.ReadValue(first.Id, SecretField.PrivateNote) != "local-note" ||
+            (manager.Details(first.Id) with { Updated = details.Updated }) != (details with { Service = "https://example.org/new" }) ||
+            manager.AllTitles.Single(t => t.Id == first.Id).Name != first.Name ||
+            !manager.Folders.Single(f => f.Id == folder.Id).Entries.Contains(first.Id) ||
+            manager.Projects.Single(p => p.Id == target.Id).Entries.Contains(first.Id) ||
+            manager.ReadValue(second.Id) != "second-password" || manager.History(second.Id).Length != 0)
+            throw new Exception("Password update lost data or modified an unselected entry");
+        var again = manager.PlanImport(archive, false);
+        if (again.KeePassUpdates[first.Id].Change.Fields != (KeePassFields.Login | KeePassFields.Note))
+            throw new Exception("Should offer only remaining fields on the next import");
+        manager.ApplyImport(again, true, new Dictionary<Guid, KeePassFields> {
+            [first.Id] = KeePassFields.Login | KeePassFields.Note, [second.Id] = KeePassFields.Password,
+            [empty.Id] = KeePassFields.Login, [note.Id] = KeePassFields.Note });
+        if (manager.ReadValue(second.Id) != "other-password" || manager.History(second.Id).Length != 1 ||
+            manager.History(first.Id).Length != 2 || !manager.Projects.Single(p => p.Id == target.Id).Entries.Contains(second.Id) ||
+            manager.Details(first.Id) is not { Login: "remote-user", Note: "remote-note", Tags: "saved" } ||
+            manager.ReadValue(empty.Id) != "keep-password" || manager.ReadValue(note.Id) != "keep-note-password" ||
+            manager.Details(note.Id).Note != "never-a-password" || manager.PlanImport(archive, false).KeePassUpdates.Count != 0)
+            throw new Exception("Selected fields were not applied independently");
+        manager.RestoreRevision(first.Id, old.Id);
+        if (manager.ReadValue(first.Id) != "old-password" || manager.History(first.Id).Length != 3 ||
+            (manager.Details(first.Id) with { Updated = details.Updated }) != details)
+            throw new Exception("Could not undo a KeePass field update");
+
+        var login = new ProjectSecret(first, "") { Details = new SecretDetails { Login = "only-login", Note = "old" } };
+        var incoming = login with { Details = new SecretDetails { Service = "https://example.org" } };
+        var change = KeePassChange.Compare(login, incoming, [])!;
+        if (change.Clears != (KeePassFields.Login | KeePassFields.Note) || change.KeepsContent(KeePassFields.Login))
+            throw new Exception("Missing empty-field warning");
+        Reject(() => change.Apply(login, incoming, KeePassFields.Login, DateTimeOffset.UtcNow));
+        var cleared = change.Apply(login, incoming, change.Fields, DateTimeOffset.UtcNow);
+        if (cleared.Details is not { Login: "", Note: "", Service: "https://example.org" } || cleared.History.Length != 1)
+            throw new Exception("Explicit clearing must preserve a valid entry");
+
+        var secure = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Private", SecretKind.Note), "previous-text"), []);
+        var noteFile = Path.Combine(sub, "note.kdbx");
+        using (var db = Kp.KdbxDatabase.Create(Password))
+        {
+            db.RootGroup.AddEntry(new Kp.Entry { Uuid = secure.Id, Title = "Private", Notes = "updated-text" });
+            db.SaveAs(noteFile);
+        }
+        var securePlan = manager.PlanImport(manager.ReadTransfer(noteFile, Password).Archive, false);
+        if (securePlan.KeePassUpdates[secure.Id].Change.Fields != KeePassFields.NoteContent)
+            throw new Exception("Protected text misclassified");
+        manager.ApplyImport(securePlan, false, new Dictionary<Guid, KeePassFields> { [secure.Id] = KeePassFields.NoteContent });
+        if (manager.ReadValue(secure.Id) != "updated-text" || manager.Details(secure.Id).Note.Length != 0 ||
+            manager.HistoricalValue(secure.Id, manager.History(secure.Id).Single().Id, SecretField.Value) != "previous-text")
+            throw new Exception("Protected note content or history lost");
+        Console.WriteLine("PASS: optional KeePass field updates, selective clearing, history, metadata, bindings and rollback");
+    }
+
     private static void Check(string dir)
     {
+        CheckFieldUpdates(dir);
         using var m = new SecretManager(Path.Combine(dir, "vault.bin"));
         m.Create("sample master password");
         var project = m.SaveProject(new StudioProject(Guid.Empty, "Personal"));
@@ -87,6 +299,58 @@ internal static class FolderTests
         m.DeleteFolder(top.Id);
         if (m.ReadValue(entry.Id) != "sample" || new FolderIndex(m.Folders).FolderFor(shared.Id, entry.Id) != other.Id)
             throw new Exception("Folder deletion destroyed shared data");
+        var mixed = Path.Combine(dir, "mixed.kdbx");
+        using (var db = Kp.KdbxDatabase.Create(Password))
+        {
+            db.RootGroup.AddEntry(new Kp.Entry { Title = "Valid", Password = "sample" });
+            db.RootGroup.AddEntry(new Kp.Entry { Title = "Bookmark", Url = "https://example.org" });
+            db.RootGroup.AddEntry(new Kp.Entry { Title = "Empty" });
+            var group = new Kp.Group { Name = "Nested" };
+            group.AddEntry(new Kp.Entry { Title = "Username", UserName = "alice" });
+            group.AddEntry(new Kp.Entry { Title = "Both", UserName = "bob", Url = "https://example.org/b" });
+            db.RootGroup.AddGroup(group);
+            group.AddEntry(new Kp.Entry { Title = " ", Password = "untitled" });
+            group.AddEntry(new Kp.Entry { Title = "Note", Notes = "note text" });
+            db.SaveAs(mixed);
+        }
+        var preview = m.ReadTransfer(mixed, Password, destination: m.ImportDestination(shared.Id, null)).Archive;
+        if (preview.Secrets.Length != 6 || !preview.Secrets.Any(s => s.Title.Name == "Valid") ||
+            !preview.Secrets.Any(s => s.Title.Kind == SecretKind.Note && s.Title.Name == "Note") ||
+            !preview.Secrets.Any(s => s.Title.Name.StartsWith("KeePass ")))
+            throw new Exception("Mixed KeePass import discarded usable entries");
+        if (preview.KeePassSkipped != 1 || preview.KeePassGeneratedTitles != 1 ||
+            preview.Secrets.Single(s => s.Title.Name.StartsWith("KeePass ")).Value != "untitled" ||
+            preview.Secrets.Single(s => s.Title.Name == "Note").Value != "note text" ||
+            m.PlanImport(preview, false).Imported != 6)
+            throw new Exception("Mixed KeePass preview mismatch");
+        if (preview.KeePassOmissions.Single() is not { Name: "Empty", Groups.Length: 0, Reason: KeePassSkipReason.Empty })
+            throw new Exception("Missing original KeePass root location");
+        Reject(() => m.PlanImport(preview, true));
+        CheckPasswordless(dir, preview);
+        var empty = Path.Combine(dir, "empty.kdbx");
+        using (var db = Kp.KdbxDatabase.Create(Password))
+        {
+            var outer = new Kp.Group { Name = "Work" };
+            var inner = new Kp.Group { Name = "Build / Deploy" };
+            db.RootGroup.AddGroup(outer);
+            outer.AddGroup(inner);
+            inner.AddEntry(new Kp.Entry { Title = "", UserName = " " });
+            db.SaveAs(empty);
+        }
+        void ExpectError(string path, string password, string message)
+        {
+            try { m.ReadTransfer(path, password); }
+            catch (InvalidDataException ex) when (ex.Message == Ui.Text(message)) { return; }
+            throw new Exception("Unexpected KeePass import success");
+        }
+        var blocked = m.ReadTransfer(empty, Password, keepFolders: false).Archive;
+        if (blocked.KeePassOmissions.Single() is not { Name: "", Groups: ["Work", "Build / Deploy"] } ||
+            blocked.ImportBlockReason(false) == null)
+            throw new Exception("Lost skipped entries in a fully skipped import");
+        Reject(() => m.PlanImport(blocked, false));
+        Reject(() => m.PlanImport(blocked, true));
+        ExpectError(mixed, "incorrect", "Не удалось открыть базу KeePass. Проверьте пароль и целостность файла. Вход с ключевым файлом не поддерживается.");
+        if (m.AllTitles.Length != 1 || m.ReadValue(entry.Id) != "sample") throw new Exception("Preview modified existing data");
         var target = m.ImportDestination(null, "KeePass");
         var file = KeePass(dir);
         var original = m.ReadTransfer(file, Password).Archive;
@@ -108,6 +372,12 @@ internal static class FolderTests
         var existing = m.ImportDestination(shared.Id, null);
         var flat = m.ReadTransfer(file, Password, destination: existing, keepFolders: false).Archive;
         if (flat.Folders.Length != 0 || flat.Projects.Single().Entries.Length != 3) throw new Exception("Flat import");
+        var duplicates = m.PlanImport(flat, false).KeePassDuplicates;
+        if (duplicates.Length != 3 || duplicates.Any(d => d.Reason != KeePassSkipReason.ExistingId) ||
+            duplicates.Single(d => d.Id == deploy) is not { Name: "Deploy", Groups: ["Work", "Build / Deploy"] } ||
+            m.PlanImport(flat, true).KeePassDuplicates.Length != 0)
+            throw new Exception("Wrong duplicate reasons or source groups in flat import");
+        CheckAgeDuplicates(dir, m);
         var otherPlan = m.PlanImport(m.ReadTransfer(file, Password, destination: existing).Archive, false);
         if (otherPlan.Default.Projects.Single(p => p.Id == shared.Id).Entries.Contains(deploy) ||
             otherPlan.Default.Folders.Any(f => f.ProjectId == shared.Id && f.Entries.Contains(deploy)) ||

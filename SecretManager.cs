@@ -87,8 +87,10 @@ internal sealed partial class SecretManager(string path) : IDisposable
         var title = entry.Title with { Name = entry.Title.Name.Trim(), Project = entry.Title.Project.Trim() };
         var existing = title.Id == Guid.Empty ? null : library.Secrets.Single(e => e.Title.Id == title.Id);
         if (existing == null) title = title with { Id = Guid.NewGuid() };
-        if (title.Name.Length == 0 || entry.Value.Length == 0)
-            throw new InvalidOperationException(Ui.Text("Введите название и значение."));
+        if (title.Name.Length == 0 || !ProjectSecret.HasContent(title.Kind, entry.Value, entry.Details.Login, entry.Details.Service))
+            throw new InvalidOperationException(Ui.Text(title.Kind == SecretKind.Login
+                ? "Укажите название и хотя бы одно поле — логин, пароль или URL."
+                : "Введите название и значение."));
         var project = library.Projects.FirstOrDefault(p => p.Named(title.Project));
         if (project == null && StudioProject.IsReserved(title.Project))
             throw new InvalidOperationException(Ui.Text("Это название используется системным фильтром."));
@@ -117,11 +119,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
         if (existing != null)
         {
             if (title.Kind != existing.Title.Kind) throw new InvalidOperationException(Ui.Text("Недопустимый тип записи."));
-            var prior = SecretRevision.Capture(existing, now);
-            prior = prior with { Fields = prior.Changes(entry).ToArray() };
-            bool changed = restoring || prior.Fields.Length > 0;
-            entry = entry with { History = changed ? existing.History.Prepend(prior).Take(SecretRevision.Limit).ToArray() : existing.History };
-            if (!changed && title.Project == existing.Title.Project) entry = entry with { Details = existing.Details };
+            entry = SecretRevision.Track(existing, entry, now, restoring);
         }
         var updated = library.AssignPrimary(title, existing?.Title.Project) with
         {

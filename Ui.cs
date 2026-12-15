@@ -3,10 +3,24 @@ namespace Skopka.Studio;
 internal static class Ui
 {
     public static bool English { get; set; }
-    public static void LoadLanguage(string directory)
+    public static void LoadLanguage(string directory, string? appDirectory = null)
     {
-        try { English = File.ReadAllText(Path.Combine(directory, "language.txt")).Trim() == "en"; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { English = false; }
+        static string? ReadLanguage(string path)
+        {
+            try
+            {
+                var code = File.ReadAllText(path).Trim();
+                return code is "en" or "ru" ? code : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
+
+        // Setup supplies a default. Only changing the language in Studio writes a preference.
+        appDirectory ??= AppContext.BaseDirectory;
+        var language = ReadLanguage(Path.Combine(directory, "language.txt"));
+        if (language == null && File.Exists(Path.Combine(appDirectory, "studio.install")))
+            language = ReadLanguage(Path.Combine(appDirectory, "studio.language"));
+        English = language == "en";
     }
 
     internal static string ItemCount(int count)
@@ -123,6 +137,7 @@ internal static class Ui
         "Введите мастер-пароль." => "Enter your master password.",
         "Введите пароль, чтобы открыть рабочие записи и ключи age." => "Enter your password to access work secrets and age keys.",
         "Введите название и значение." => "Enter a name and a value.",
+        "Укажите название и хотя бы одно поле — логин, пароль или URL." => "Enter a name and at least one of the following fields — login, password or URL.",
         "Без проекта" => "No project",
         "Это название используется системным фильтром." => "This name is reserved for a system filter.",
         "Введите ровно {0} цифр." => "Enter exactly {0} digits.",
@@ -748,7 +763,24 @@ internal static class Ui
         "Корзина, история, вложения и сторонние дополнительные поля KeePass не переносятся." => "The recycle bin, history, attachments and third-party KeePass fields are excluded.",
         "Каждая переменная станет токеном без проекта. Повторный импорт создаст новые записи." => "Each variable becomes an unassigned token. Repeated imports create new entries.",
         "В выбранном проекте нет подходящего ключа age для этого файла." => "No matching age key for this file in the selected project.",
-        "Проверьте пароль и файл KDBX. Нужны записи с названием и паролем или заметкой." => "Check the password and KDBX file. Entries need a title and either a password or notes.",
+        "Пароль базы KeePass" => "KeePass database password",
+        "Пропущенные записи ({0})" => "Skipped entries ({0})",
+        "Без названия" => "Untitled",
+        "Корень базы" => "Database root",
+        "Логин, URL, пароль и заметка не заполнены." => "Login, URL, password and notes are all empty.",
+        "В хранилище уже есть запись с таким идентификатором." => "An entry with this ID already exists in the vault.",
+        "Такой ключ age уже есть в хранилище." => "This age key already exists in the vault.",
+        "Такой ключ age уже встречался в этом файле." => "This age key appeared earlier in this file.",
+        "Автоматически названы записи без названия: {0}." => "Untitled entries given automatic names: {0}.",
+        "Для частичного импорта выберите «Дополнить хранилище»." => "Select “Merge into vault” for a partial import.",
+        "База KeePass открыта. Вне корзины нет записей с логином, URL, паролем или заметкой." => "The KeePass database opened successfully. No entries outside the recycle bin have a login, URL, password or notes.",
+        "Не удалось прочитать файл KeePass. Проверьте доступ к файлу." => "Could not read the KeePass file. Check file access.",
+        "Не удалось открыть базу KeePass. Проверьте пароль и целостность файла. Вход с ключевым файлом не поддерживается." => "Could not open the KeePass database. Check the password and file integrity. Key files are not supported.",
+        "Нарушена структура или целостность файла KDBX. Проверьте его в KeePass." => "The KDBX file failed a format or integrity check. Check it in KeePass.",
+        "Studio не поддерживает формат или параметры этой базы KeePass." => "Studio does not support this KeePass database format or its settings.",
+        "При чтении базы KeePass превышен лимит времени, памяти или размера данных." => "Reading the KeePass database exceeded the time, memory or data size limit.",
+        "База KeePass открыта, но не удалось обработать записи или группы." => "The KeePass database opened, but its entries or groups could not be processed.",
+        "Не удалось завершить чтение базы KeePass. Повторите импорт." => "Could not finish reading the KeePass database. Retry the import.",
         "Имена переменных .env совпадают. Переименуйте записи или выберите один проект." => "Duplicate .env variable names. Rename the entries or select one project.",
         "Формат экспорта" => "Export format",
         "Защитить ZIP-архив паролем" => "Password-protect ZIP archive",
@@ -785,7 +817,17 @@ internal static class Ui
         "Пароль файла экспорта" => "Export password",
         "Импортировать" => "Import",
         "Добавлено записей: {0}. Пропущено совпадений: {1}." => "Entries added: {0}. Duplicates skipped: {1}.",
-        "При совпадении идентификаторов сохраняется локальная запись. Одинаковые ключи age объединяются." => "Local entries take precedence when IDs match. Identical age keys are merged.",
+        "При совпадении идентификаторов можно выбрать поля для обновления из KeePass. Одинаковые ключи age объединяются." => "When IDs match, you can choose which fields to update from KeePass. Identical age keys are merged.",
+        "Записи с отличиями ({0})" => "Entries with differences ({0})",
+        "Поле" => "Field",
+        "Сейчас в Studio" => "Current in Studio",
+        "Из KeePass" => "From KeePass",
+        "Не заполнено" => "Empty",
+        "Выберите поля для обновления из KeePass. Предыдущая версия каждой записи сохранится в истории." => "Choose which fields to update from KeePass. The previous version of each entry will be saved in history.",
+        "{0} (очистить)" => "{0} (clear)",
+        "Добавить записей: {0}. Обновить: {1}. Пропустить совпадений: {2}." => "Entries to add: {0}. To update: {1}. Matches to skip: {2}.",
+        "Добавлено записей: {0}. Обновлено: {1}. Пропущено совпадений: {2}." => "Entries added: {0}. Updated: {1}. Matches skipped: {2}.",
+        "Оставьте хотя бы одно поле — логин, пароль или URL." => "Keep at least one of the following fields — username, password or URL.",
         "Замена удалит секреты и папки всех проектов. Проекты, пути, мастер-пароль и PIN сохранятся." => "Replacement removes secrets and folders from all projects. Projects, paths, master password and PIN are retained.",
         "Изменить мастер-пароль" => "Change master password",
         "Текущий мастер-пароль" => "Current master password",

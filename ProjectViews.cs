@@ -363,10 +363,6 @@ internal sealed partial class StudioWindow
             Labeled(Ui.Text("Название проекта"), name), Labeled(Ui.Text("Цвет"), palette),
             Labeled(Ui.Text("Описание"), description),
             Label(Ui.Text("Описание, название и пути проекта хранятся без шифрования."), 13) } };
-        var entries = manager.AllTitles.OrderBy(t => t.Name).Select(t => new CheckBox
-        {
-            Content = $"{t}  ·  {KindName(t.Kind)}", Tag = t.Id, IsChecked = project.Entries.Contains(t.Id)
-        }).ToArray();
         var paths = manager.AllFiles.Where(f => manager.FileOwner(f) is not { } owner || owner.Id == project.Id).Select(path => new CheckBox
         {
             Content = Label(path), Tag = path, IsChecked = project.Files.Contains(path)
@@ -378,8 +374,17 @@ internal sealed partial class StudioWindow
             foreach (var option in options) panel.Children.Add(option);
             fields.Children.Add(Labeled(title, panel));
         }
-        if (manager.IsOpen) Membership(Ui.Text("Мои секреты"), entries);
-        else fields.Children.Add(Label(Ui.Text("Чтобы изменить состав секретов, разблокируйте контейнер в разделе «Мои секреты».")));
+        CheckBox[] entries = [];
+        if (existing != null && manager.IsOpen)
+        {
+            entries = manager.AllTitles.OrderBy(t => t.Name).Select(t => new CheckBox
+            {
+                Content = $"{t}  ·  {KindName(t.Kind)}", Tag = t.Id, IsChecked = project.Entries.Contains(t.Id)
+            }).ToArray();
+            Membership(Ui.Text("Мои секреты"), entries);
+        }
+        else if (existing != null)
+            fields.Children.Add(Label(Ui.Text("Чтобы изменить состав секретов, разблокируйте контейнер в разделе «Мои секреты».")));
         Membership(Ui.Text("Файлы проекта"), paths);
         var title = existing == null ? Ui.Text("Создать проект") : Ui.Text("Изменить проект");
         if (!await ProjectDialog(title, fields, name, () =>

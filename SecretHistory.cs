@@ -16,6 +16,18 @@ internal sealed record SecretRevision(Guid Id, DateTimeOffset SavedAt, string Na
     internal static SecretRevision Capture(ProjectSecret entry, DateTimeOffset now) =>
         new(Guid.NewGuid(), entry.Details.Updated ?? entry.Details.Created ?? now, entry.Title.Name, entry.Details, entry.Value, entry.Passphrase, entry.PrivateNote);
 
+    internal static ProjectSecret Track(ProjectSecret current, ProjectSecret next, DateTimeOffset now, bool restoring = false)
+    {
+        var prior = Capture(current, now);
+        prior = prior with { Fields = prior.Changes(next).ToArray() };
+        bool changed = restoring || prior.Fields.Length > 0;
+        return next with
+        {
+            History = changed ? current.History.Prepend(prior).Take(Limit).ToArray() : current.History,
+            Details = !changed && next.Title.Project == current.Title.Project ? current.Details : next.Details
+        };
+    }
+
     internal ProjectSecret Apply(SecretTitle current) => new(current with { Name = Name }, Value)
         { Details = Details, Passphrase = Passphrase, PrivateNote = PrivateNote };
 
@@ -85,10 +97,10 @@ internal sealed partial class SecretManager
     public string HistoricalValue(Guid id, Guid revision, SecretField field) =>
         Session.ReadRevision(id, revision, e => e.GetProperty(field.ToString()).GetString()!);
 
-    public (string Name, SecretDetails Details, bool Phrase, bool Note) RevisionMetadata(Guid id, Guid revision) =>
+    public (string Name, SecretDetails Details, bool HasValue, bool Phrase, bool Note) RevisionMetadata(Guid id, Guid revision) =>
         Session.ReadRevision(id, revision, e => (e.GetProperty("Name").GetString()!,
-            e.GetProperty("Details").Deserialize<SecretDetails>()!, !e.GetProperty("Passphrase").ValueEquals(""),
-            !e.GetProperty("PrivateNote").ValueEquals("")));
+            e.GetProperty("Details").Deserialize<SecretDetails>()!, !e.GetProperty("Value").ValueEquals(""),
+            !e.GetProperty("Passphrase").ValueEquals(""), !e.GetProperty("PrivateNote").ValueEquals("")));
 
     public SecretTitle RestoreRevision(Guid id, Guid revision)
     {
@@ -180,7 +192,7 @@ internal sealed partial class StudioWindow
         panel.Children.Add(Label(fields.Length == 0 ? Ui.Text("Совпадает с текущей версией") :
             Ui.Text("Отличия от текущей версии") + " · " + string.Join(", ", fields), 14));
         var previous = title with { Name = old.Name };
-        SecretFields(panel, previous, old.Details, EntryFields(previous, old.Details, old.Phrase, old.Note), version.Id);
+        SecretFields(panel, previous, old.Details, EntryFields(previous, old.Details, old.HasValue, old.Phrase, old.Note), version.Id);
         ProjectField(panel, title);
         var restore = Action(Ui.Text("Восстановить"), () => Restore(title, version, fromAgent), "accent");
         var delete = Action(Ui.Text("Удалить версию"), async () =>

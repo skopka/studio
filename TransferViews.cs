@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Platform.Storage;
 using Avalonia.Layout;
 
@@ -274,7 +275,7 @@ internal sealed partial class StudioWindow
         var fields = new StackPanel { Spacing = 12, Children = {
             Label("Skopka Studio · JSON · YAML · CSV · Bitwarden JSON · KeePass · .env · SOPS · ZIP AES-256", 14),
             Labeled(Ui.Text("Куда импортировать"), destinationMode), existingRow, newRow, folders, destinationHelp,
-            merge, Label(Ui.Text("При совпадении идентификаторов сохраняется локальная запись. Одинаковые ключи age объединяются.")),
+            merge, Label(Ui.Text("При совпадении идентификаторов можно выбрать поля для обновления из KeePass. Одинаковые ключи age объединяются.")),
             replace, replaceWarning } };
         return TransferDialog(Ui.Text("Импорт хранилища"), Ui.Text("Выбрать файл…"), true, fields, async dialog =>
         {
@@ -313,19 +314,21 @@ internal sealed partial class StudioWindow
                     archive = await manager.ReadSopsTransfer(source, cancel.Token);
                 }
                 else if (header == "plain") await Read(null);
-                else if (!await ConfirmCredentialAsync(Ui.Text("Импорт хранилища"), Ui.Text("Пароль файла экспорта"),
+                else if (!await ConfirmCredentialAsync(Ui.Text("Импорт хранилища"),
+                    Ui.Text(header == "kdbx" ? "Пароль базы KeePass" : "Пароль файла экспорта"),
                     Ui.Text("Просмотреть"), MasterInput(), Read, Path.GetFileName(source), owner: dialog)) return null;
                 if (archive == null || pendingSystemLock || !dialog.IsVisible) return null;
                 if (format == TransferFormat.Sops)
                     archive = SecretManager.RouteImport(archive, destination, keepFolders);
-                var result = await manager.PlanImportAsync(archive, overwrite, cancel.Token);
+                var result = archive.ImportBlockReason(overwrite) == null
+                    ? await manager.PlanImportAsync(archive, overwrite, cancel.Token) : null;
                 cancel.Token.ThrowIfCancellationRequested();
                 if (pendingSystemLock || !dialog.IsVisible || !manager.IsOpen) return null;
                 dialog.Closed -= Stop;
                 cancel.CancelAfter(Timeout.Infinite);
                 var choice = await ConfirmImport(dialog, format, archive, result, overwrite, destination);
-                if (choice == null || pendingSystemLock || !manager.IsOpen) return null;
-                manager.ApplyImport(result, choice.Value);
+                if (choice == null || result == null || pendingSystemLock || !manager.IsOpen) return null;
+                manager.ApplyImport(result, choice.RestoreBindings, choice.Updates);
                 string selectionWarning = "";
                 if (destination != null)
                 {
@@ -333,23 +336,61 @@ internal sealed partial class StudioWindow
                     catch (ProjectSelectionException) { selectionWarning = " " + Ui.Text("Импорт завершён, но выбрать проект не удалось."); }
                 }
                 ResetNavigation();
-                return string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped) + selectionWarning;
+                var updated = choice.Updates.Count;
+                var message = result.KeePassUpdates.Count == 0
+                    ? string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped)
+                    : string.Format(Ui.Text("Добавлено записей: {0}. Обновлено: {1}. Пропущено совпадений: {2}."),
+                        result.Imported, updated, result.Skipped - updated);
+                return message + selectionWarning;
             }
             finally { dialog.Closed -= Stop; cancel.Cancel(); }
         });
     }
 
-    private async Task<bool?> ConfirmImport(Window owner, TransferFormat format, VaultArchive archive,
-        SecretManager.ImportPlan counts, bool replace, StudioProject? destination)
+    private sealed record ImportChoice(bool RestoreBindings, Dictionary<Guid, KeePassFields> Updates);
+
+    private async Task<ImportChoice?> ConfirmImport(Window owner, TransferFormat format, VaultArchive archive,
+        SecretManager.ImportPlan? counts, bool replace, StudioProject? destination)
     {
         var dialog = PinWindow(Ui.Text("Предпросмотр импорта"));
-        dialog.Width = 510;
+        dialog.Width = counts is { KeePassUpdates.Count: > 0 } ? Math.Clamp(Width - 80, 720, 940) : 510;
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 14 };
         panel.Children.Add(Label(format.Name(), 19));
         panel.Children.Add(Label(string.Format(Ui.Text("Записей в файле: {0}. Проектов: {1}. Версий: {2}."),
-            archive.Secrets.Length, archive.Projects.Length, archive.Secrets.Sum(e => e.History.Length))));
-        panel.Children.Add(Label(string.Format(Ui.Text("Будет добавлено: {0}. Пропущено совпадений: {1}."),
-            counts.Imported, counts.Skipped)));
+            archive.Secrets.Length + archive.KeePassSkipped, archive.Projects.Length, archive.Secrets.Sum(e => e.History.Length))));
+        var selected = new Dictionary<Guid, KeePassFields>();
+        var summary = Label("");
+        var apply = DialogButton(Ui.Text(replace ? "Заменить все секреты" : "Импортировать"), replace ? "danger" : "accent");
+        if (counts is { KeePassUpdates.Count: > 0 })
+            panel.Children.Add(FieldChangeList(dialog, counts, selected, summary, apply));
+        var skipped = archive.KeePassOmissions.Concat(counts?.KeePassDuplicates ?? []).ToArray();
+        if (skipped.Length > 0)
+        {
+            var heading = Label(string.Format(Ui.Text("Пропущенные записи ({0})"), skipped.Length));
+            heading.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+            var list = new ListBox
+            {
+                MaxHeight = 210, ItemsSource = skipped,
+                ItemTemplate = new FuncDataTemplate<KeePassSkip>((entry, _) => KeePassSkipRow(entry))
+            };
+            AutomationProperties.SetName(list, heading.Text);
+            panel.Children.Add(new StackPanel { Spacing = 6, Children = { heading, list } });
+        }
+        if (counts == null)
+        {
+            panel.Children.Add(ErrorLabel(archive.ImportBlockReason(replace)!));
+            var close = DialogButton(Ui.Text("Закрыть"));
+            close.IsCancel = true;
+            close.Click += (_, _) => dialog.Close(false);
+            panel.Children.Add(close);
+            await ShowPreview();
+            return null;
+        }
+        if (archive.KeePassGeneratedTitles > 0)
+            panel.Children.Add(Label(string.Format(Ui.Text("Автоматически названы записи без названия: {0}."), archive.KeePassGeneratedTitles), 14));
+        if (counts.KeePassUpdates.Count == 0)
+            summary.Text = string.Format(Ui.Text("Будет добавлено: {0}. Пропущено совпадений: {1}."), counts.Imported, counts.Skipped);
+        panel.Children.Add(summary);
         panel.Children.Add(Label(destination == null ? Ui.Text("Назначение: проекты из файла") :
             string.Format(Ui.Text("Назначение: {0}"), destination.Name)));
         panel.Children.Add(Label(string.Format(Ui.Text("Будет добавлено папок: {0}."),
@@ -366,7 +407,6 @@ internal sealed partial class StudioWindow
             panel.Children.Add(Label(Ui.Text(destination == null ? "Каждая переменная станет токеном без проекта. Повторный импорт создаст новые записи." : "Каждая переменная станет токеном. Повторный импорт создаст новые записи."), 14));
         if (format == TransferFormat.Bitwarden)
             panel.Children.Add(Label(Ui.Text("Импортируются логины с первым URL, заметки, SSH и поля Studio. Вложения, TOTP и другие дополнительные поля не переносятся."), 14));
-        var apply = DialogButton(Ui.Text(replace ? "Заменить все секреты" : "Импортировать"), replace ? "danger" : "accent");
         if (replace)
         {
             var confirm = new CheckBox { Content = Label(Ui.Text("Подтверждаю удаление всех текущих секретов, ключей и папок")) };
@@ -379,10 +419,192 @@ internal sealed partial class StudioWindow
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
         panel.Children.Add(Pair(apply, cancel));
-        dialog.Content = new ScrollViewer { MaxHeight = Math.Clamp(Height - 100, 260, 650), Content = panel };
-        var previous = pinDialog;
-        pinDialog = dialog;
-        try { return await dialog.ShowDialog<bool>(owner) ? bindings.IsChecked == true : null; }
-        finally { pinDialog = previous; }
+        return await ShowPreview() ? new ImportChoice(bindings.IsChecked == true, selected) : null;
+
+        async Task<bool> ShowPreview()
+        {
+            dialog.Content = new ScrollViewer { MaxHeight = Math.Clamp(Height - 100, 260, 650), Content = panel };
+            var previous = pinDialog;
+            pinDialog = dialog;
+            try { return await dialog.ShowDialog<bool>(owner); }
+            finally { pinDialog = previous; }
+        }
+    }
+
+    private static string KeePassName(string name) => string.IsNullOrWhiteSpace(name)
+        ? Ui.Text("Без названия") : name.Trim().ReplaceLineEndings(" ");
+
+    private static string KeePassPath(string[] groups) => groups.Length == 0
+        ? Ui.Text("Корень базы") : string.Join(" › ", groups.Select(KeePassName));
+
+    private Control FieldChangeList(Window dialog, SecretManager.ImportPlan plan, Dictionary<Guid, KeePassFields> selected,
+        TextBlock summary, Button apply)
+    {
+        int added = plan.Imported, matches = plan.Skipped;
+        var updates = plan.KeePassUpdates;
+        var changes = updates.Values.Select(update => update.Change).ToArray();
+        dialog.Closed += (_, _) => updates = null;
+        var currentLabel = Ui.Text("Сейчас в Studio");
+        var incomingLabel = Ui.Text("Из KeePass");
+
+        static Grid ComparisonRow(Control caption, Control current, Control incoming) =>
+            Pair(caption, Pair(current, incoming), "174,*");
+
+        string Read(Guid id, KeePassFields field, bool incoming)
+        {
+            if (updates == null || !manager.IsOpen || pendingSystemLock) return "";
+            var pair = updates[id];
+            var entry = incoming ? pair.Source : pair.Current;
+            return field switch
+            {
+                KeePassFields.Login => entry.Details.Login,
+                KeePassFields.Url => entry.Details.Service,
+                KeePassFields.Note => entry.Details.Note,
+                KeePassFields.Password or KeePassFields.NoteContent => entry.Value,
+                _ => throw new ArgumentOutOfRangeException(nameof(field))
+            };
+        }
+
+        var invalid = new HashSet<Guid>();
+        void Refresh()
+        {
+            apply.IsEnabled = invalid.Count == 0;
+            summary.Text = string.Format(Ui.Text("Добавить записей: {0}. Обновить: {1}. Пропустить совпадений: {2}."),
+                added, selected.Count, matches - selected.Count);
+        }
+
+        Control Options(KeePassChange change)
+        {
+            var name = KeePassName(change.LocalName);
+            if (change.Project.Length > 0) name = KeePassName(change.Project) + " / " + name;
+            var title = Label(name, 14);
+            title.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+            var source = Label("KeePass · " + KeePassPath(change.Groups) + " › " + KeePassName(change.SourceName)
+                + "  ·  #" + change.Id.ToString("N")[..8], 13);
+            source.Opacity = 0.8;
+            var fields = new StackPanel { Spacing = 6, Margin = new Thickness(0, 6, 0, 0) };
+            fields.Children.Add(ComparisonRow(Label(Ui.Text("Поле"), 13), Label(currentLabel, 13), Label(incomingLabel, 13)));
+            var error = ErrorLabel(Ui.Text("Оставьте хотя бы одно поле — логин, пароль или URL."), 13);
+            error.IsVisible = invalid.Contains(change.Id);
+            void Field(KeePassFields field, string label)
+            {
+                if (!change.Fields.HasFlag(field)) return;
+                bool protect = field is KeePassFields.Password or KeePassFields.NoteContent;
+                TextBox Cell(bool incoming)
+                {
+                    var column = incoming ? incomingLabel : currentLabel;
+                    return ComparisonValue(dialog, name + " · " + label + " · " + column, protect,
+                        () => Read(change.Id, field, incoming));
+                }
+                var caption = change.Clears.HasFlag(field) ? string.Format(Ui.Text("{0} (очистить)"), label) : label;
+                var option = new CheckBox
+                {
+                    Content = caption, VerticalAlignment = VerticalAlignment.Center,
+                    IsChecked = selected.GetValueOrDefault(change.Id).HasFlag(field)
+                };
+                AutomationProperties.SetName(option, name + " · " + caption);
+                option.IsCheckedChanged += (_, _) =>
+                {
+                    var value = selected.GetValueOrDefault(change.Id);
+                    value = option.IsChecked == true ? value | field : value & ~field;
+                    if (value == KeePassFields.None) selected.Remove(change.Id);
+                    else selected[change.Id] = value;
+                    error.IsVisible = !change.KeepsContent(value);
+                    if (error.IsVisible) invalid.Add(change.Id);
+                    else invalid.Remove(change.Id);
+                    Refresh();
+                };
+                fields.Children.Add(ComparisonRow(option, Cell(false), Cell(true)));
+            }
+            Field(KeePassFields.Login, Ui.Text("Логин"));
+            Field(KeePassFields.Password, Ui.Text("Пароль"));
+            Field(KeePassFields.Url, "URL");
+            Field(KeePassFields.NoteContent, Ui.Text("Текст заметки"));
+            Field(KeePassFields.Note, Ui.Text("Заметка"));
+            return new StackPanel { Spacing = 2, Margin = new Thickness(0, 3), Children = { title, source, fields, error } };
+        }
+
+        Refresh();
+        var heading = Label(string.Format(Ui.Text("Записи с отличиями ({0})"), changes.Length));
+        heading.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+        var list = new ListBox
+        {
+            MaxHeight = 340, ItemsSource = changes,
+            ItemTemplate = new FuncDataTemplate<KeePassChange>((change, _) => Options(change))
+        };
+        AutomationProperties.SetName(list, heading.Text);
+        return new StackPanel { Spacing = 6, Children = {
+            heading, Label(Ui.Text("Выберите поля для обновления из KeePass. Предыдущая версия каждой записи сохранится в истории."), 14), list
+        } };
+    }
+
+    private TextBox ComparisonValue(Window dialog, string name, bool protect, Func<string> read)
+    {
+        var box = new TextBox
+        {
+            IsReadOnly = true, IsUndoEnabled = false, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            MaxHeight = 108, VerticalContentAlignment = VerticalAlignment.Center,
+            Watermark = Ui.Text("Не заполнено")
+        };
+        AutomationProperties.SetName(box, name);
+        if (!protect)
+        {
+            box.Text = read();
+            return box;
+        }
+        // Never put a hidden secret in Text, the undo buffer, a tooltip or an automation label.
+        if (read().Length == 0) return box;
+        box.Text = Mask;
+        var show = SecretIcon(EyePath, Ui.Text("Показать") + " · " + name);
+        show.Width = show.Height = 30;
+        show.Margin = new Thickness(0, 0, 3, 0);
+        box.InnerRightContent = show;
+        bool revealed = false;
+        void SetRevealed(bool visible)
+        {
+            if (visible == revealed) return;
+            revealed = visible;
+            box.Text = visible ? read() : Mask;
+            show.Content = Glyph(visible ? HiddenPath : EyePath);
+            var hint = Ui.Text(visible ? "Скрыть" : "Показать") + " · " + name;
+            ToolTip.SetTip(show, hint);
+            AutomationProperties.SetName(show, hint);
+            if (visible)
+            {
+                dialog.Deactivated += HideValue;
+                dialog.Closed += HideValue;
+            }
+            else
+            {
+                dialog.Deactivated -= HideValue;
+                dialog.Closed -= HideValue;
+            }
+        }
+        void HideValue(object? sender, EventArgs args) => SetRevealed(false);
+        show.Click += (_, _) => SetRevealed(!revealed && dialog.IsVisible && manager.IsOpen && !pendingSystemLock);
+        box.DetachedFromVisualTree += (_, _) => SetRevealed(false);
+        return box;
+    }
+
+    private static Control KeePassSkipRow(KeePassSkip entry)
+    {
+        var path = KeePassPath(entry.Groups);
+        var title = Label(KeePassName(entry.Name), 14);
+        title.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+        var location = Label(path + "  ·  #" + entry.Id.ToString("N")[..8], 13);
+        location.Opacity = 0.8;
+        var reason = Ui.Text(entry.Reason switch
+        {
+            KeePassSkipReason.Empty => "Логин, URL, пароль и заметка не заполнены.",
+            KeePassSkipReason.ExistingId => "В хранилище уже есть запись с таким идентификатором.",
+            KeePassSkipReason.ExistingAgeKey => "Такой ключ age уже есть в хранилище.",
+            KeePassSkipReason.RepeatedAgeKey => "Такой ключ age уже встречался в этом файле.",
+            _ => throw new ArgumentOutOfRangeException(nameof(entry))
+        });
+        return new StackPanel
+        {
+            Spacing = 2, Margin = new Thickness(0, 3),
+            Children = { title, location, entry.Reason == KeePassSkipReason.Empty ? ErrorLabel(reason, 13) : Label(reason, 13) }
+        };
     }
 }

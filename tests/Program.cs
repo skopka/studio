@@ -291,6 +291,39 @@ Console.WriteLine("PASS: JSON5 syntax, source position, leading and trailing com
 var root = Directory.CreateTempSubdirectory("skopka-test-").FullName;
 try
 {
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profile")).FullName;
+        var installation = Directory.CreateDirectory(Path.Combine(root, "installation")).FullName;
+        var preference = Path.Combine(profile, "language.txt");
+        var installed = Path.Combine(installation, "studio.language");
+        void CheckLanguage(bool english, string scenario)
+        {
+            Ui.LoadLanguage(profile, installation);
+            if (Ui.English != english) throw new Exception("Startup language: " + scenario);
+        }
+        var previousLanguage = Ui.English;
+        try
+        {
+            File.WriteAllText(installed, "en");
+            CheckLanguage(false, "portable ignores setup default");
+            File.WriteAllText(Path.Combine(installation, "studio.install"), "test");
+            CheckLanguage(true, "English setup");
+            if (File.Exists(preference)) throw new Exception("Setup default persisted as user preference");
+            File.WriteAllText(preference, "ru");
+            CheckLanguage(false, "Russian preference overrides English setup");
+            File.WriteAllText(preference, "en");
+            File.WriteAllText(installed, "ru");
+            CheckLanguage(true, "English preference survives Russian setup");
+            File.Delete(preference);
+            CheckLanguage(false, "Russian setup");
+            File.WriteAllText(installed, "unknown");
+            CheckLanguage(false, "invalid setup language");
+            File.Delete(installed);
+            CheckLanguage(false, "legacy installation");
+            Console.WriteLine("PASS: setup language, explicit preference, portable and legacy startup");
+        }
+        finally { Ui.English = previousLanguage; }
+    }
     if (OperatingSystem.IsLinux()) SecurityTests.LinuxKeyringThreads();
     FolderTests.Check();
     SecurityTests.Check(root);
