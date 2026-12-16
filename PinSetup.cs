@@ -152,32 +152,6 @@ internal sealed partial class StudioWindow
         if (saved) SetStatus(enabled ? Ui.Text("Разблокировка секретов по PIN включена.") : Ui.Text("Разблокировка секретов по PIN отключена."));
     }
 
-    private static Grid PinDots(TextBox input, TextBlock heading)
-    {
-        input.HorizontalContentAlignment = HorizontalAlignment.Center;
-        input.Foreground = Brushes.Transparent;
-        input.CaretBrush = Brushes.Transparent;
-        input.SelectionForegroundBrush = Brushes.Transparent;
-        input.SelectionBrush = Brushes.Transparent;
-        var dots = new TextBlock { FontSize = 23, IsHitTestVisible = false,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var entry = new Grid { Width = 210, Height = 50, HorizontalAlignment = HorizontalAlignment.Left, Children = { input, dots } };
-        void DrawDots()
-        {
-            int length = input.MaxLength;
-            var count = input.Text?.Length ?? 0;
-            dots.Text = string.Join(" ", Enumerable.Range(0, length).Select(i => i < count ? "●" : "○"));
-            AutomationProperties.SetName(input, string.Format(Ui.Text("{0}. Введено {1} из {2}."), heading.Text, count, length));
-        }
-        DrawDots();
-        input.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == TextBox.TextProperty || e.Property == TextBox.MaxLengthProperty) DrawDots();
-        };
-        heading.PropertyChanged += (_, e) => { if (e.Property == TextBlock.TextProperty) DrawDots(); };
-        return entry;
-    }
-
     private async Task SetupPin(bool change)
     {
         if (!await ConfirmProtection()) { SetStatus(""); return; }
@@ -186,25 +160,20 @@ internal sealed partial class StudioWindow
         dialog.Content = panel;
         var current = PinInput();
         if (change) { panel.Children.Add(Label(Ui.Text("Текущий PIN"))); panel.Children.Add(current); }
-        int length = 4;
-        var four = new RadioButton { Content = Ui.Text("4 цифры"), GroupName = "length", IsChecked = length == 4 };
-        var six = new RadioButton { Content = Ui.Text("6 цифр"), GroupName = "length", IsChecked = length == 6 };
-        var lengths = Row(four, six);
         var step = Label(Ui.Text("Шаг 1 из 2"), 14);
         step.Classes.Add("secondary");
-        var heading = Label(string.Format(Ui.Text("Придумайте PIN из {0} цифр"), length), 20);
+        var heading = Label(Ui.Text("Придумайте PIN"), 20);
+        var hint = Label(Ui.Text("От 4 до 8 цифр"), 14);
+        hint.Classes.Add("secondary");
         var input = PinInput();
-        input.MaxLength = length;
-        var entry = PinDots(input, heading);
+        input.Width = 210;
+        input.Height = 50;
+        input.FontSize = 23;
+        input.HorizontalAlignment = HorizontalAlignment.Left;
+        input.TextAlignment = TextAlignment.Center;
+        AutomationProperties.SetLabeledBy(input, heading);
+        AutomationProperties.SetHelpText(input, hint.Text);
         string? first = null;
-        void SetLength(int digits)
-        {
-            length = digits;
-            input.Text = ""; input.MaxLength = length;
-            heading.Text = string.Format(Ui.Text("Придумайте PIN из {0} цифр"), length);
-        }
-        four.IsCheckedChanged += (_, _) => { if (four.IsChecked == true) SetLength(4); };
-        six.IsCheckedChanged += (_, _) => { if (six.IsChecked == true) SetLength(6); };
         var error = ErrorLabel("");
         var next = new Button { Content = Ui.Text("Далее"), IsDefault = true, MinHeight = 38 };
         next.Classes.Add("accent");
@@ -215,22 +184,22 @@ internal sealed partial class StudioWindow
             var entered = input.Text ?? "";
             input.Text = "";
             Dispatcher.UIThread.Post(() => input.Focus());
-            if (entered.Length != length || !entered.All(char.IsAsciiDigit))
-                throw new InvalidOperationException(string.Format(Ui.Text("Введите ровно {0} цифр."), length));
+            if (!StudioPin.IsValid(entered))
+                throw new InvalidOperationException(Ui.Text("Введите PIN от 4 до 8 цифр."));
             if (first == null)
             {
                 first = entered;
-                lengths.IsVisible = false;
                 step.Text = Ui.Text("Шаг 2 из 2");
-                heading.Text = string.Format(Ui.Text("Повторите PIN из {0} цифр"), length);
+                heading.Text = Ui.Text("Повторите PIN");
                 next.Content = change ? Ui.Text("Сохранить PIN") : Ui.Text("Включить PIN");
                 error.Text = "";
                 return;
             }
             if (first != entered)
             {
-                first = null; lengths.IsVisible = true;
-                step.Text = Ui.Text("Шаг 1 из 2"); heading.Text = string.Format(Ui.Text("Придумайте PIN из {0} цифр"), length);
+                first = null;
+                step.Text = Ui.Text("Шаг 1 из 2");
+                heading.Text = Ui.Text("Придумайте PIN");
                 next.Content = Ui.Text("Далее");
                 throw new InvalidOperationException(Ui.Text("PIN не совпали. Введите новый PIN ещё раз."));
             }
@@ -245,7 +214,7 @@ internal sealed partial class StudioWindow
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
             { error.Text = ex.Message; }
         };
-        foreach (var control in new Control[] { step, heading, lengths, entry, error, Row(next, cancel) })
+        foreach (var control in new Control[] { step, heading, hint, input, error, Row(next, cancel) })
             panel.Children.Add(control);
         pinDialog = dialog;
         dialog.Opened += (_, _) => (change ? current : input).Focus();

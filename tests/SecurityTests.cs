@@ -346,12 +346,15 @@ internal static class SecurityTests
         AtomicFile.Write(file + ".inherited", [3]);
         using var m = new SecretManager(Path.Combine(dir,"vault.bin"));
         m.Create("test master password");
-        foreach (var pin in new[] { "0421", "012345" })
+        foreach (var pin in new[] { "0421", "01234", "012345", "0123456", "01234567" })
         {
             m.EnablePin(pin);
             m.SetUsePinForSecrets(true);
             m.LockScreen();
-            if (pin.Length == 6 && (m.Resume("0123") || m.AttemptsLeft != 5)) throw new Exception("PIN prefix");
+            for (int length = 4; length < pin.Length; length++)
+                if (m.Resume(pin[..length]) || m.AttemptsLeft != 5) throw new Exception("PIN prefix");
+            if (!m.Resume(pin) || !m.IsOpen) throw new Exception("Valid PIN rejected");
+            m.LockScreen();
             for (int attempt = 1; attempt <= 5; attempt++)
                 if (m.Resume(new string('9',pin.Length)) || m.AttemptsLeft != 5-attempt) throw new Exception("PIN count");
             if (m.CanResumeVault || m.ScreenLocked || m.Resume(pin)) throw new Exception("PIN exhausted");

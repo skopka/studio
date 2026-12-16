@@ -658,7 +658,7 @@ internal sealed partial class StudioWindow
             if (tab.File == null) await SetUntitled(result, destination, tab.Sops);
             else
             {
-                var converted = new ConfigurationTab(++tabNumber) { Text = result, Syntax = destination, Sops = tab.Sops, KeyId = tab.KeyId };
+                var converted = new ConfigurationTab { Text = result, Syntax = destination, Sops = tab.Sops, KeyId = tab.KeyId };
                 configurationTabs.Add(converted);
                 await ActivateTab(converted);
             }
@@ -681,7 +681,7 @@ internal sealed partial class StudioWindow
             if (!tab.Empty)
             {
                 if (configurationTabs.Count >= TabLimit) { SetStatus(Ui.Text("Открыто 10 вкладок. Закройте одну из них.")); return; }
-                var next = new ConfigurationTab(++tabNumber);
+                var next = new ConfigurationTab();
                 await ReadConfigurationFile(next, file);
                 if (pendingSystemLock) return;
                 manager.RememberConfiguration(file);

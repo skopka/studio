@@ -1,0 +1,274 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+#if WINDOWS
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
+#endif
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Avalonia.Threading;
+
+namespace Skopka.Studio;
+
+internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, string? Name, bool Credential)
+{
+    internal bool Valid => Session != Guid.Empty && (Id.HasValue
+        ? Id != Guid.Empty && Project == null && Name == null
+        : !string.IsNullOrWhiteSpace(Project) && !string.IsNullOrWhiteSpace(Name));
+}
+
+internal sealed record LocalApiPeer(int Pid, long Started, string Image);
+internal sealed record PasswordGrant(LocalApiPeer Peer, Guid Session, Guid Scope, Guid Entry, DateTimeOffset? Updated, bool Credential);
+
+internal sealed class PasswordGrants
+{
+    internal const long Lifetime = 2 * 60 * 60 * 1000;
+    private readonly Dictionary<PasswordGrant, long> expires = [];
+
+    internal bool Allows(PasswordGrant key, long now) => expires.TryGetValue(key, out var end) && now < end;
+
+    internal void Allow(PasswordGrant key, long now)
+    {
+        foreach (var old in expires.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+            expires.Remove(old);
+        if (expires.Count >= 256) expires.Clear();
+        expires[key] = now + Lifetime;
+    }
+
+    internal void Clear() => expires.Clear();
+}
+
+// One local request per connection. Only the UI thread can authorize or touch the vault.
+internal sealed class LocalApiServer : IDisposable
+{
+    internal const int Denied = -1, Ambiguous = -2;
+    private readonly CancellationTokenSource stop = new();
+    private readonly Func<LocalApiPeer, PasswordRequest, CancellationToken, Task<byte[]?>> request;
+#if WINDOWS
+    private readonly NamedPipeServerStream pipe;
+    private readonly bool elevated;
+    private readonly SecurityIdentifier user;
+    private readonly int session;
+#else
+    private readonly Socket listener;
+    private readonly string directory;
+#endif
+    private string Endpoint { get; }
+
+    internal LocalApiServer(Func<LocalApiPeer, PasswordRequest, CancellationToken, Task<byte[]?>> request)
+    {
+        this.request = request;
+#if WINDOWS
+        using var self = Process.GetCurrentProcess();
+        session = self.SessionId;
+        using var identity = WindowsIdentity.GetCurrent();
+        elevated = IsAdmin(identity);
+        user = identity.User!;
+        var acl = new PipeSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        acl.AddAccessRule(new(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        Endpoint = $"Skopka.Studio.password.v1.{self.Id}";
+        pipe = NamedPipeServerStreamAcl.Create(Endpoint, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl);
+#else
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException();
+        // mkdir must create a new private directory. Never reuse an existing path or change its permissions.
+        directory = $"/tmp/skopka-studio-{geteuid()}-{Environment.ProcessId}-{Guid.NewGuid():N}";
+        Endpoint = Path.Combine(directory, "api.sock");
+        listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        if (mkdir(directory, 0x1C0) != 0) // 0700
+        {
+            listener.Dispose();
+            throw new IOException();
+        }
+        try
+        {
+            listener.Bind(new UnixDomainSocketEndPoint(Endpoint));
+            listener.Listen(8);
+        }
+        catch { Dispose(); throw; }
+#endif
+        _ = Task.Run(Listen);
+    }
+
+#if WINDOWS
+    private static bool IsAdmin(WindowsIdentity identity) =>
+        new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int pid);
+
+    private bool SameUser()
+    {
+        bool valid = false;
+        pipe.RunAsClient(() =>
+        {
+            using var caller = WindowsIdentity.GetCurrent(true);
+            valid = caller?.User != null && user.Equals(caller.User) && IsAdmin(caller) == elevated;
+        });
+        return valid;
+    }
+
+#else
+    [DllImport("/usr/lib/libproc.dylib")]
+    private static extern int proc_pidpath(int pid, [Out] byte[] path, uint size);
+
+    private static string? UnixImage(int pid)
+    {
+        if (OperatingSystem.IsLinux()) return new FileInfo($"/proc/{pid}/exe").LinkTarget;
+        var path = new byte[4096];
+        int length = proc_pidpath(pid, path, (uint)path.Length);
+        return length > 0 ? System.Text.Encoding.UTF8.GetString(path, 0, length).TrimEnd('\0') : null;
+    }
+
+    [DllImport("libc")] private static extern uint geteuid();
+    [DllImport("libc")] private static extern int mkdir(string path, uint mode);
+    [DllImport("libc")] private static extern int getpeereid(SafeSocketHandle socket, out uint uid, out uint gid);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Credentials { internal int Pid; internal uint Uid, Gid; }
+    [DllImport("libc")]
+    private static extern int getsockopt(SafeSocketHandle socket, int level, int option, out Credentials peer, ref uint length);
+
+    private static int PeerPid(Socket socket)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            uint len = sizeof(int);
+            // SOL_LOCAL / LOCAL_PEERPID returns only a pid_t.
+            return getpeereid(socket.SafeHandle, out var uid, out _) == 0 && uid == geteuid() &&
+                getsockopt(socket.SafeHandle, 0, 2, out var pid, ref len) == 0 && len == sizeof(int) ? pid.Pid : -1;
+        }
+        uint size = (uint)Marshal.SizeOf<Credentials>();
+        // Linux SOL_SOCKET / SO_PEERCRED.
+        return getsockopt(socket.SafeHandle, 1, 17, out var peer, ref size) == 0 &&
+            size == Marshal.SizeOf<Credentials>() && peer.Uid == geteuid() ? peer.Pid : -1;
+    }
+#endif
+
+    private async Task Listen()
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+#if WINDOWS
+                await pipe.WaitForConnectionAsync(stop.Token);
+                if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid)) await Serve(pipe, pid);
+#else
+                using var socket = await listener.AcceptAsync(stop.Token);
+                using var stream = new NetworkStream(socket);
+                await Serve(stream, PeerPid(socket));
+#endif
+            }
+            catch (Exception) when (!stop.IsCancellationRequested)
+            {
+                // Invalid, disconnected or unresponsive client. Never log the payload.
+                await Task.Delay(150);
+            }
+            catch (Exception) when (stop.IsCancellationRequested) { return; }
+#if WINDOWS
+            finally
+            {
+                try { if (pipe.IsConnected) pipe.Disconnect(); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+            }
+#endif
+        }
+    }
+
+    private async Task Serve(Stream stream, int pid)
+    {
+        if (pid <= 0) return;
+        using var process = Process.GetProcessById(pid);
+#if WINDOWS
+        _ = process.Handle;
+        if (process.SessionId != session) return;
+#endif
+        var peer = Identify(process);
+        bool Connected()
+        {
+            if (process.HasExited) return false;
+            using var current = Process.GetProcessById(pid);
+            return peer == Identify(current);
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        var length = new byte[4];
+        await stream.ReadExactlyAsync(length, token);
+        int size = BitConverter.ToInt32(length);
+        if (size is < 2 or > 8192) return;
+#if WINDOWS
+        if (!SameUser()) return;
+#endif
+        var data = new byte[size];
+        await stream.ReadExactlyAsync(data, token);
+        if (JsonSerializer.Deserialize<PasswordRequest>(data) is not { Valid: true } query) return;
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        var watcher = WatchDisconnect(stream, timeout);
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                if (token.IsCancellationRequested || !Connected()) return;
+                var reply = await request(peer, query, token);
+                try
+                {
+                    if (token.IsCancellationRequested || !Connected()) return;
+                    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                    // Start delivery on the UI thread, before another lock event can run.
+                    await stream.WriteAsync(reply ?? BitConverter.GetBytes(Denied), token);
+                }
+                finally
+                {
+                    if (reply != null) CryptographicOperations.ZeroMemory(reply);
+                }
+            });
+            await watcher; // Disconnecting early would discard unread bytes.
+        }
+        finally
+        {
+            timeout.Cancel();
+            await watcher;
+        }
+    }
+
+    private static LocalApiPeer Identify(Process process)
+    {
+        var started = process.StartTime.ToUniversalTime().Ticks;
+#if WINDOWS
+        var image = process.MainModule?.FileName;
+#else
+        var image = UnixImage(process.Id);
+#endif
+        if (string.IsNullOrEmpty(image) || !Path.IsPathFullyQualified(image) ||
+            image.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
+            throw new UnauthorizedAccessException();
+        return new LocalApiPeer(process.Id, started, image);
+    }
+
+    private static async Task WatchDisconnect(Stream stream, CancellationTokenSource timeout)
+    {
+        try { _ = await stream.ReadAsync(new byte[1], timeout.Token); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+        finally { timeout.Cancel(); }
+    }
+
+    public void Dispose()
+    {
+        if (stop.IsCancellationRequested) return;
+        stop.Cancel();
+#if WINDOWS
+        pipe.Dispose();
+#else
+        listener.Dispose();
+        try { File.Delete(Endpoint); Directory.Delete(directory); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+#endif
+    }
+}

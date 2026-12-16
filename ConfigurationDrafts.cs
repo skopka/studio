@@ -165,7 +165,7 @@ internal sealed partial class StudioWindow
         }
         if (tab.ReloadAfterUnlock && tab.File != null)
         {
-            var clean = new ConfigurationTab(0);
+            var clean = new ConfigurationTab();
             await ReadConfigurationFile(clean, tab.File);
             if (!manager.IsOpen || pendingSystemLock || tab != activeTab || section != sopsNav) return false;
             tab.Text = tab.Baseline = clean.Text;

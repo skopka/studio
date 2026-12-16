@@ -173,6 +173,12 @@ if (args is ["--isolated-x11"] && OperatingSystem.IsLinux() &&
     return;
 }
 
+if (args.Contains("--local-api"))
+{
+    AppBuilder.Configure<WindowsLockCheck>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+    return;
+}
+
 if (args.Contains("--windows-powershell") || args.Contains("--windows-lock") || args.Contains("--windows-folders") || args.Contains("--windows-updates"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -485,8 +491,12 @@ try
     if (manager.IsOpen || manager.ScreenLocked) throw new Exception("Password-only lock failed");
     manager.Unlock("test passphrase");
     manager.Lock();
-    try { manager.EnablePin("12345"); throw new Exception("Invalid PIN length accepted"); }
-    catch (InvalidOperationException) { }
+    foreach (var invalidPin in new[] { "123", "123456789", "123a", "123４" })
+    {
+        try { manager.EnablePin(invalidPin); throw new Exception("Invalid PIN accepted"); }
+        catch (InvalidOperationException) { }
+        if (manager.HasPin) throw new Exception("Invalid PIN persisted");
+    }
     manager.EnablePin("0123");
     manager.LockScreen();
     if (await manager.ResumeWithHello(0) || !manager.Resume("0123"))

@@ -110,9 +110,7 @@ internal sealed partial class StudioWindow : Window
         status.Classes.Add("secondary");
         Width = 1100; Height = 740; MinWidth = 870; MinHeight = 540;
         RememberWindowSize();
-#if WINDOWS
-        Closed += (_, _) => DisablePowerShell();
-#endif
+        Closed += (_, _) => DisableLocalApi();
         Closed += (_, _) => manager.Dispose();
         WatchConfigurationTabs();
         bool approvedClose = false;

@@ -11,6 +11,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
     private PinVerifier? screenPin;
     private long retryAt;
     public bool HasPin => studioPin.Exists;
+    internal void ConfirmStudioPin(string pin) => studioPin.Confirm(pin);
     internal int? PinDigits => screenPin?.Digits;
     public bool HelloEnabled => studioPin.Read()?.Hello == true;
     // Display state only. Unlocking still requires the live vault or its master password.
@@ -432,7 +433,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
             if (Environment.TickCount64 < retryAt) return false;
             AttemptsLeft = 5;
         }
-        if (pin.Length is not (4 or 6) || !pin.All(char.IsAsciiDigit) || (pin.Length == 4 && verifier.Digits == 6))
+        if (!StudioPin.IsValid(pin) || pin.Length < verifier.Digits)
             return false;
         var candidate = StudioPin.Derive(pin, verifier.Salt);
         try

@@ -156,7 +156,7 @@ internal sealed partial class StudioWindow
             LayoutProjectPicker(sidebarCompact);
             brand.Margin = new Thickness(0, 0, 0, sidebarCompact ? 6 : 36);
             modeLabel.IsVisible = !sidebarCompact;
-            credit.Content = sidebarCompact ? DateTime.Now.Year.ToString() : $"© {DateTime.Now.Year} Dev by Skopka";
+            credit.Content = sidebarCompact ? DateTime.Now.Year.ToString() : $"© {DateTime.Now.Year} Dev by SKOPka";
             tools.Orientation = sidebarCompact ? Orientation.Vertical : Orientation.Horizontal;
             screenLock.IsVisible = fullLock.IsVisible = !sidebarCompact || mode == SidebarMode.Compact;
             foreach (var nav in new[] { homeNav, sopsNav, secretsNav, agentNav })
@@ -592,11 +592,7 @@ internal sealed partial class StudioWindow
                 ? Ui.Text("Первый раз за сеанс введите мастер-пароль. Затем контейнер можно открывать по PIN.")
                 : Ui.Text("Сначала настройте PIN Studio."));
         }
-#if WINDOWS
-        Card(title, pinControls, divider, password, IdleSetting(), unlock, PowerShellSetting());
-#else
-        Card(title, pinControls, divider, password, IdleSetting(), unlock);
-#endif
+        Card(title, pinControls, divider, password, IdleSetting(), unlock, LocalApiSetting());
         Card(Label(Ui.Text("Перенос хранилища"), 19), TransferButtons());
         AboutCard();
     }

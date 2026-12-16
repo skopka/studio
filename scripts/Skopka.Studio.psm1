@@ -34,7 +34,7 @@ namespace Skopka.Studio
                     PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification))
                 {
                     try { pipe.Connect(2000); }
-                    catch (TimeoutException) { throw new IOException("Enable PowerShell access in Studio security settings or retry when Studio is free."); }
+                    catch (TimeoutException) { throw new IOException("Enable Local API in Studio security settings or retry when Studio is free."); }
                     int pid;
                     if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid != process.Id || process.HasExited)
                         throw new IOException("Could not verify Studio.");

@@ -33,13 +33,11 @@ public sealed class WindowsLockCheck : Application
         {
             try
             {
-#if WINDOWS
-                if (desktop.Args?.Contains("--windows-powershell") == true)
+                if (desktop.Args?.Contains("--windows-powershell") == true || desktop.Args?.Contains("--local-api") == true)
                 {
-                    await PowerShellTests.Check(desktop, window, manager);
+                    await LocalApiTests.Check(desktop, window, manager);
                     return;
                 }
-#endif
                 if (desktop.Args?.Contains("--windows-updates") == true)
                 {
                     await UpdateWindowTests.Check(desktop, directory.FullName);
@@ -117,6 +115,7 @@ public sealed class WindowsLockCheck : Application
                 await GoScoped("Конфигурация");
                 if (ScopedControl<TextBox>("JSON").Text != "{}") throw new Exception("Restored wrong project");
                 await GoScoped("Новая вкладка");
+                if (!ScopedControl<Button>("Без имени 1").IsEffectivelyVisible) throw new Exception("Restored file consumed a tab number");
                 ScopedControl<TextBox>("JSON").Text = "draft"; await Task.Delay(250);
                 await PickScope("Все проекты");
                 if (ScopedControl<TextBox>("JSON").Text != File.ReadAllText(otherPath)) throw new Exception("Global tabs lost");
@@ -751,6 +750,14 @@ public sealed class WindowsLockCheck : Application
                 }
                 if (!Nav("Новая вкладка").IsEnabled) throw new Exception("Retained more than five closed tabs");
                 for (int i = 9; i >= 2; i--) { Navigate("Закрыть вкладку · Без имени " + i); await Idle(); }
+                Navigate("Новая вкладка"); await Idle();
+                Navigate("Новая вкладка"); await Idle();
+                Navigate("Закрыть вкладку · Без имени 2"); await Idle();
+                Navigate("Новая вкладка"); await Idle();
+                if (!Nav("Без имени 2").IsEffectivelyVisible || !Nav("Без имени 3").IsEffectivelyVisible)
+                    throw new Exception("Free tab number was not reused");
+                Shortcut(Key.T, KeyModifiers.Control | KeyModifiers.Shift); await Idle();
+                for (int i = 4; i >= 2; i--) { Navigate("Закрыть вкладку · Без имени " + i); await Idle(); }
                 var savedConfig = Path.Combine(directory.FullName, "untitled.json");
                 window.ConfigurationSavePicker = _ => Task.FromResult(savedConfig);
                 Field<TextBox>("JSON").Text = "{\"test\": 1}";
@@ -815,8 +822,11 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("Conversion did not create an untitled tab");
                 Navigate("untitled.json"); await Task.Delay(300);
                 if (Field<TextBox>("JSON").Text != File.ReadAllText(savedConfig)) throw new Exception("Conversion changed source");
-                Navigate("Закрыть вкладку · Без имени 11"); await Idle(); Click("Да"); await Idle();
+                Navigate("Закрыть вкладку · Без имени 1"); await Idle(); Click("Да"); await Idle();
                 Navigate("Закрыть вкладку · untitled.json"); await Idle();
+                Navigate("Закрыть вкладку · Без имени 1"); await Idle();
+                if (!Nav("Без имени 1").IsEffectivelyVisible) throw new Exception("Last tab did not reset to 1");
+                Console.WriteLine("PASS: reuse free untitled numbers after close, reopen, save, conversion and last tab");
                 Navigate("Настройки"); await Idle();
                 Switch("Переносить строки").IsChecked = true; await Idle();
                 Preview("tab-settings");
@@ -2062,12 +2072,14 @@ public sealed class WindowsLockCheck : Application
                 var modal = Active();
                 if (modal == window) throw new Exception("Missing owned PIN dialog");
                 var input = modal.GetVisualDescendants().OfType<TextBox>().Single();
-                var lengths = modal.GetVisualDescendants().OfType<RadioButton>().ToArray();
-                lengths.Single(b => Equals(b.Content, "6 цифр")).IsChecked = true;
-                if (input.MaxLength != 6) throw new Exception("6-digit selection failed");
-                lengths.Single(b => Equals(b.Content, "4 цифры")).IsChecked = true;
-                input.Text = "0421"; Click("Далее");
-                if (lengths.Any(b => b.IsEffectivelyVisible)) throw new Exception("Length switch visible during confirmation");
+                if (input.MaxLength != 8 || modal.GetVisualDescendants().OfType<RadioButton>().Any() ||
+                    !modal.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "От 4 до 8 цифр"))
+                    throw new Exception("Unexpected PIN setup options");
+                Preview("pin-setup");
+                input.Text = "123"; Click("Далее");
+                if (!modal.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Введите PIN от 4 до 8 цифр."))
+                    throw new Exception("Missing PIN length error");
+                input.Text = "01234567"; Click("Далее");
                 input.Text = "1111"; Click("Включить PIN");
                 if (manager.HasPin) throw new Exception("Confirmation mismatch accepted");
                 input.Text = "0421"; Click("Далее");
@@ -2165,16 +2177,16 @@ public sealed class WindowsLockCheck : Application
                     var dialog = Active();
                     var entry = dialog.GetVisualDescendants().OfType<TextBox>().Single();
                     if (dialog == window || !entry.IsFocused) throw new Exception("Missing PIN dialog");
-                    string expected = destination == "Конфигурация" ? "0421" : "012345";
+                    string expected = destination == "Конфигурация" ? "0421" : "01234567";
                     entry.Text = expected[..^1]; await Idle();
                     var dots = new string('●', expected.Length - 1);
                     if (manager.IsOpen || !dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == dots))
                         throw new Exception("Partial PIN did not match the dot indicator");
                     entry.Text = "9999"; await Idle();
-                    if (expected.Length == 6)
+                    if (expected.Length > 4)
                     {
                         if (entry.Text != "9999" || manager.AttemptsLeft != 5) throw new Exception("Premature PIN rejection");
-                        entry.Text = "999999"; await Idle();
+                        entry.Text = new string('9', expected.Length); await Idle();
                     }
                     if (manager.AttemptsLeft != 4 || !string.IsNullOrEmpty(entry.Text)) throw new Exception("Incorrect PIN retry state");
                     if (manager.IsOpen || Active() != dialog || !entry.IsFocused) throw new Exception("Incorrect PIN accepted");
@@ -2192,7 +2204,7 @@ public sealed class WindowsLockCheck : Application
                     bool correctSection = destination == "Конфигурация" ? Nav("Новая вкладка").IsEffectivelyVisible :
                         window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Мои секреты" && t.FontSize == 32);
                     if (!manager.IsOpen || Active() != window || !correctSection) throw new Exception("Wrong destination after PIN unlock");
-                    manager.UpdatePin(expected, destination == "Конфигурация" ? "012345" : "0421");
+                    manager.UpdatePin(expected, destination == "Конфигурация" ? "01234567" : "0421");
                     quick.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 }
                 full.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -2244,7 +2256,7 @@ public sealed class WindowsLockCheck : Application
                         throw new Exception("Compact picker must show a square and arrow");
                     if (stored == "Compact" && caption.IsVisible) throw new Exception("Compact mode caption is visible");
                     if (stored == "Expanded" && (!caption.IsVisible || caption.Text != "Pinned"
-                        || !Equals(link.Content, $"© {DateTime.Now.Year} Dev by Skopka")))
+                        || !Equals(link.Content, $"© {DateTime.Now.Year} Dev by SKOPka")))
                         throw new Exception("Missing expanded sidebar caption or copyright");
                 }
                 var sops = window.GetVisualDescendants().OfType<Button>().Single(b =>

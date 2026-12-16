@@ -131,7 +131,7 @@ internal sealed partial class StudioWindow
     }
 
     private Button CancelSettings() => Action(Ui.Text("Отмена"), () => { Settings(); return Task.CompletedTask; });
-    private static TextBox PinInput() => new() { PasswordChar = '●', MaxLength = 6, IsUndoEnabled = false };
+    private static TextBox PinInput() => new() { PasswordChar = '●', MaxLength = StudioPin.MaxLength, IsUndoEnabled = false };
 
     private Task UnlockWithPin() => UnlockWithPin(null);
 
@@ -170,12 +170,13 @@ internal sealed partial class StudioWindow
         actions.HorizontalAlignment = HorizontalAlignment.Center;
         dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(22), Spacing = 12,
             Children = { heading, entry, actions, error } };
-        bool legacyLength = manager.PinDigits is not (4 or 6);
-        if (legacyLength) heading.Text = Ui.Text("Введите PIN и нажмите Enter");
+        int? expectedLength = manager.PinDigits is >= StudioPin.MinLength and <= StudioPin.MaxLength
+            ? manager.PinDigits : null;
+        if (expectedLength == null) heading.Text = Ui.Text("Введите PIN и нажмите Enter");
         pin.TextChanged += (_, _) => CheckPin(false);
         pin.KeyDown += (_, e) =>
         {
-            if (e.Key == Avalonia.Input.Key.Enter && legacyLength) { e.Handled = true; CheckPin(true); }
+            if (e.Key == Avalonia.Input.Key.Enter && expectedLength == null) { e.Handled = true; CheckPin(true); }
         };
         void CheckPin(bool confirm)
         {
@@ -185,8 +186,8 @@ internal sealed partial class StudioWindow
             if (value.Length == 0) return;
             error.IsVisible = false;
             if (!value.All(char.IsAsciiDigit)) { pin.Text = ""; return; }
-            if (value.Length is not (4 or 6) || value.Length == 4 &&
-                (manager.PinDigits == 6 || legacyLength && !confirm)) return;
+            // Without a length hint, only verify a complete submission, never each prefix.
+            if (value.Length < StudioPin.MinLength || (!confirm && value.Length < (expectedLength ?? StudioPin.MaxLength))) return;
             try
             {
                 if (manager.Resume(value)) { dialog.Close(true); return; }

@@ -118,7 +118,7 @@ internal sealed partial class StudioWindow
     }
 
     private const int TabLimit = 10, UndoLimit = 5;
-    private sealed class ConfigurationTab(int number)
+    private sealed class ConfigurationTab
     {
         public Guid Id { get; init; } = Guid.NewGuid();
         public bool Protected, Persisted, Restored, Rename, ReloadAfterUnlock;
@@ -137,7 +137,7 @@ internal sealed partial class StudioWindow
         public HashSet<string> OpenPaths = [];
         public bool Dirty => Restored || Text != Baseline || RulesChanged;
         public bool Empty => !Protected && File == null && !Dirty && Text.Length == 0;
-        public string Title => File == null ? Ui.Text("Без имени") + " " + number : Path.GetFileName(File);
+        public int UntitledNumber;
     }
 
     private sealed record TabSession(string[] Files, string? Active, DraftSlot[]? Drafts = null);
@@ -145,7 +145,17 @@ internal sealed partial class StudioWindow
     {
         public readonly List<ConfigurationTab> Open = [], Closed = [];
         public ConfigurationTab? Active;
-        public int Number;
+        public void AssignUntitledNumbers()
+        {
+            // Keep existing captions stable across tab moves and workspace switches.
+            foreach (var tab in Open)
+                if (tab.File != null) tab.UntitledNumber = 0;
+            foreach (var tab in Open)
+                if (tab.File == null && !tab.Protected && tab.UntitledNumber == 0)
+                    tab.UntitledNumber = Enumerable.Range(1, TabLimit)
+                        .First(number => Open.All(other => other.UntitledNumber != number));
+        }
+
         public string FileName => project == null ? "configuration-tabs.json" : $"configuration-tabs-{project:N}.json";
     }
 
@@ -155,7 +165,6 @@ internal sealed partial class StudioWindow
     private List<ConfigurationTab> configurationTabs => workspaceTabs.Open;
     private List<ConfigurationTab> closedTabs => workspaceTabs.Closed;
     private ConfigurationTab? activeTab { get => workspaceTabs.Active; set => workspaceTabs.Active = value; }
-    private int tabNumber { get => workspaceTabs.Number; set => workspaceTabs.Number = value; }
     private IEnumerable<WorkspaceTabs> AllTabSets => projectTabs.Values.Prepend(allTabs);
 
     private static readonly StringComparer FileComparison = OperatingSystem.IsWindows()
@@ -207,7 +216,7 @@ internal sealed partial class StudioWindow
                 foreach (var file in (restoreTabs ? state?.Files ?? [] : []).Where(f => !string.IsNullOrEmpty(f) && Path.IsPathFullyQualified(f)).Distinct(FileComparison).Take(TabLimit))
                 {
                     if (!File.Exists(file)) continue;
-                    var tab = new ConfigurationTab(++tabNumber);
+                    var tab = new ConfigurationTab();
                     try { await ReadConfigurationFile(tab, file); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { continue; }
                     configurationTabs.Add(tab);
@@ -216,14 +225,14 @@ internal sealed partial class StudioWindow
                 foreach (var slot in (state?.Drafts ?? []).OrderBy(d => d.Index).Take(TabLimit))
                 {
                     if (configurationTabs.Count >= TabLimit || slot.Id == Guid.Empty || configurationTabs.Any(t => t.Id == slot.Id)) continue;
-                    var tab = new ConfigurationTab(++tabNumber) { Id = slot.Id, Protected = true, Persisted = true };
+                    var tab = new ConfigurationTab { Id = slot.Id, Protected = true, Persisted = true };
                     configurationTabs.Insert(Math.Clamp(slot.Index, 0, configurationTabs.Count), tab);
                     if (slot.Active) activeTab = tab;
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { }
-        if (configurationTabs.Count == 0) configurationTabs.Add(new(++tabNumber));
+        if (configurationTabs.Count == 0) configurationTabs.Add(new());
         return activeTab ??= configurationTabs[0];
     }
 
@@ -270,7 +279,7 @@ internal sealed partial class StudioWindow
     private Task AddTab(bool reopen)
     {
         if (configurationTabs.Count >= TabLimit || reopen && closedTabs.Count == 0) return Task.CompletedTask;
-        var next = reopen ? closedTabs[^1] : new ConfigurationTab(++tabNumber);
+        var next = reopen ? closedTabs[^1] : new ConfigurationTab();
         if (reopen)
         {
             closedTabs.RemoveAt(closedTabs.Count - 1);
@@ -294,9 +303,10 @@ internal sealed partial class StudioWindow
         RemoveDraft(tab);
         configurationTabs.RemoveAt(index);
         tab.KeyId = Guid.Empty;
+        tab.UntitledNumber = 0;
         closedTabs.Add(tab);
         if (closedTabs.Count > UndoLimit) closedTabs.RemoveAt(0);
-        if (configurationTabs.Count == 0) configurationTabs.Add(new(++tabNumber) { Placeholder = true });
+        if (configurationTabs.Count == 0) configurationTabs.Add(new() { Placeholder = true });
         await ActivateTab(activeTab == tab ? configurationTabs[Math.Min(index, configurationTabs.Count - 1)] : activeTab!);
     }
 
@@ -378,6 +388,7 @@ internal sealed partial class StudioWindow
 
     private (DockPanel Bar, System.Action Caption) CreateTabBar(ConfigurationTab current)
     {
+        workspaceTabs.AssignUntitledNumbers();
         var strip = Row();
         strip.Spacing = 4;
         var plus = SecretIcon("M10.5 2H13.5V10.5H22V13.5H13.5V22H10.5V13.5H2V10.5H10.5Z", Ui.Text("Новая вкладка"));
@@ -409,11 +420,13 @@ internal sealed partial class StudioWindow
             strip.Children.Add(item);
             void Caption()
             {
-                var title = tab.File == null || tab.Protected ? tab.Title : manager.FileLabel(tab.File);
-                var label = tab.Protected ? Ui.Text("Зашифрованный черновик") : (tab.Dirty ? "• " : "") + title;
-                if (text.Text == label && Equals(ToolTip.GetTip(select), tab.File ?? tab.Title)) return;
+                var title = tab.Protected ? Ui.Text("Зашифрованный черновик") :
+                    tab.File == null ? $"{Ui.Text("Без имени")} {tab.UntitledNumber}" : manager.FileLabel(tab.File);
+                var label = (tab.Dirty && !tab.Protected ? "• " : "") + title;
+                var tip = tab.Protected ? title : tab.File ?? title;
+                if (text.Text == label && Equals(ToolTip.GetTip(select), tip)) return;
                 text.Text = label;
-                ToolTip.SetTip(select, tab.File ?? tab.Title);
+                ToolTip.SetTip(select, tip);
                 AutomationProperties.SetName(select, title);
                 var hint = Ui.Text("Закрыть вкладку") + " · " + title;
                 ToolTip.SetTip(close, hint);

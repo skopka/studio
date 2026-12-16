@@ -1,4 +1,3 @@
-#if WINDOWS
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -53,43 +52,52 @@ internal sealed partial class SecretManager
 
 internal sealed partial class StudioWindow
 {
-    private PowerShellPipe? powerShell;
+    private LocalApiServer? localApi;
     private readonly PasswordGrants grants = new();
 
-    private void DisablePowerShell()
+    private void DisableLocalApi()
     {
-        powerShell?.Dispose();
-        powerShell = null;
+        localApi?.Dispose();
+        localApi = null;
         grants.Clear();
     }
 
-    private Control PowerShellSetting()
+    private Control LocalApiSetting()
     {
-        var name = Ui.Text("Доступ из PowerShell");
-        var toggle = ConfirmedSwitch(name, powerShell != null, () =>
+        var name = Ui.Text("Локальный API");
+        var toggle = ConfirmedSwitch(name, localApi != null, async () =>
         {
-            if (powerShell == null)
+            if (localApi != null) DisableLocalApi();
+            else
             {
-                try { powerShell = new PowerShellPipe(RequestPassword); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                if (manager.HasPin && !await ConfirmCredential(Ui.Text("Включить локальный API"),
+                    Ui.Text("Текущий PIN"), Ui.Text("Включить"), PinInput(), manager.ConfirmStudioPin,
+                    Ui.Text("Подтвердите доступ приложений к запросу паролей. Каждую запись нужно разрешить отдельно.")))
                 {
-                    SetStatus(Ui.Text("Не удалось включить доступ из PowerShell."), error: true);
-                    return Task.CompletedTask;
+                    SetStatus("");
+                    return;
+                }
+                if (pendingSystemLock) return;
+                try { localApi = new LocalApiServer(RequestPassword); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
+                {
+                    SetStatus(Ui.Text("Не удалось включить локальный API."), error: true);
+                    return;
                 }
             }
-            else DisablePowerShell();
             Settings();
-            return Task.CompletedTask;
         });
-        return SettingRow(name, toggle, Ui.Text("До закрытия Studio. Отключите, чтобы отозвать все разрешения."));
+        var hint = Ui.Text("До закрытия Studio. Отключите, чтобы отозвать все разрешения.");
+        if (localApi != null) hint = $"PID {Environment.ProcessId} · {hint}";
+        return SettingRow(name, toggle, hint);
     }
 
-    private async Task<byte[]?> RequestPassword(PowerShellPeer peer, PasswordRequest query, CancellationToken token)
+    private async Task<byte[]?> RequestPassword(LocalApiPeer peer, PasswordRequest query, CancellationToken token)
     {
-        bool Cancelled() => token.IsCancellationRequested || pendingSystemLock || powerShell == null;
+        bool Cancelled() => token.IsCancellationRequested || pendingSystemLock || localApi == null;
         if (Cancelled() || busy || pinDialog != null || !manager.Exists || !IsVisible) return null;
         byte[]? reply = null;
-        var source = $"{Ui.Text("Запрос из PowerShell")} · PID {peer.Pid}";
+        var source = $"{Ui.Text("Запрос через локальный API")} · PID {peer.Pid}";
         await RunAction(async () =>
         {
             bool finished = false;
@@ -108,7 +116,7 @@ internal sealed partial class StudioWindow
                 }
                 if (Cancelled() || !manager.IsOpen) return;
                 var matches = manager.PasswordMatches(query);
-                if (matches.Length > 1) { reply = BitConverter.GetBytes(PowerShellPipe.Ambiguous); return; }
+                if (matches.Length > 1) { reply = BitConverter.GetBytes(LocalApiServer.Ambiguous); return; }
                 if (matches.Length == 0) return;
                 var title = matches[0];
                 var details = manager.Details(title.Id);
@@ -125,8 +133,8 @@ internal sealed partial class StudioWindow
                         path.FolderFor(p.Id, title.Id) is Guid folder ? p.Name + " › " + path.Path(folder) : p.Name);
                     var names = string.Join(", ", locations);
                     var field = Ui.Text(query.Credential ? "Логин и пароль" : "Пароль");
-                    var message = $"{field} · {title.Name.ReplaceLineEndings(" ")}\n{names.ReplaceLineEndings(" ")}\nID {title.Id}\n\n{peer.Image}\n\n" +
-                        Ui.Text("Проверьте PID в PowerShell ($PID). Все скрипты в этом сеансе смогут получать эти данные в течение двух часов.");
+                    var message = $"{peer.Image}\nPID {peer.Pid}\n\n{field} · {title.Name.ReplaceLineEndings(" ")}\n{names.ReplaceLineEndings(" ")}\nID {title.Id}\n\n" +
+                        Ui.Text("Проверьте путь и PID приложения. Все скрипты в этом сеансе приложения смогут запрашивать эти данные в течение двух часов.");
                     if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                     Activate();
                     if (!await ConfirmDiscard(message: message, title: source, discard: "Разрешить на 2 часа", keep: "Отклонить")) return;
@@ -146,4 +154,3 @@ internal sealed partial class StudioWindow
         return null;
     }
 }
-#endif

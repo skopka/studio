@@ -17,6 +17,8 @@
     <AvaloniaResource Include="Assets/studio.png" />
     <None Update="scripts/Skopka.Studio.psm1" Link="Skopka.Studio.psm1" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" Condition="$(TargetFramework.Contains('-windows'))" />
+    <None Update="scripts/skopka_studio.py" Link="skopka_studio.py" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Skopka.Smoke" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
     <EmbeddedResource Include="scripts/tool-hashes.json" LogicalName="Studio.ToolHashes" />
