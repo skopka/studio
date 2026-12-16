@@ -33,6 +33,11 @@ public sealed class WindowsLockCheck : Application
         {
             try
             {
+                if (desktop.Args?.Contains("--unlock-return") == true)
+                {
+                    await CheckUnlockReturn(desktop, window, manager, directory.FullName);
+                    return;
+                }
                 if (desktop.Args?.Contains("--windows-powershell") == true || desktop.Args?.Contains("--local-api") == true)
                 {
                     await LocalApiTests.Check(desktop, window, manager, directory.FullName);
@@ -793,6 +798,10 @@ public sealed class WindowsLockCheck : Application
                 Field<Button>("Настройки файла · Project alias").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 await Idle();
                 if (Field<TextBox>("Название в проекте").Text != "Project alias") throw new Exception("File alias not editable");
+                var fileApiId = manager.Attachment(savedConfig)!.Id.ToString();
+                var apiIdBox = Field<TextBox>("ID файла для API");
+                if (!apiIdBox.IsReadOnly || apiIdBox.Text != fileApiId ||
+                    !Field<Button>("Копировать ID файла").IsEffectivelyVisible) throw new Exception("File ID and copy action");
                 Field<TextBox>("Название в проекте").Text = "New alias";
                 Click("Сохранить"); await Idle();
                 if (Field<TextBox>("Поиск файлов проекта").Text != "alias" || manager.FileLabel(savedConfig) != "New alias")
@@ -804,6 +813,10 @@ public sealed class WindowsLockCheck : Application
                 await Idle();
                 if (Active() != window || !Nav("New alias").IsEffectivelyVisible) throw new Exception("Project file search");
                 Click("Настройки файла…"); await Idle();
+                if (Field<TextBox>("ID файла для API").Text != fileApiId) throw new Exception("File ID changed on rename");
+                Field<ComboBox>("Проект").SelectedIndex = 0; await Idle();
+                if (Field<TextBox>("ID файла для API").IsEffectivelyVisible) throw new Exception("Stale file ID shown");
+                Field<ComboBox>("Проект").SelectedIndex = 1; await Idle();
                 Click("Удалить из проекта"); await Idle();
                 desktop.Windows.Last(w => w.IsVisible).GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Отмена"))
                     .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -2153,7 +2166,7 @@ public sealed class WindowsLockCheck : Application
                 Click("Сбросить"); await Idle(); Click("Отмена"); await Idle();
                 if (!manager.ScreenLocked) throw new Exception("Cancelled reset discarded PIN session");
                 Click("Разблокировать"); await Idle();
-                if (Named("Windows Hello").IsEnabled) throw new Exception("Hello enabled before enrollment");
+                if (Named("Ввести мастер-пароль").Flyout != null) throw new Exception("Hello offered before enrollment");
                 Click("Ввести мастер-пароль"); await Idle();
                 if (Active().Title != "Открыть контейнер") throw new Exception("Missing alternative master password dialog");
                 Click("Отмена"); await Idle();
@@ -2314,6 +2327,121 @@ public sealed class WindowsLockCheck : Application
             finally { window.Close(); manager.Dispose(); directory.Delete(true); }
         });
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task CheckUnlockReturn(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window,
+        SecretManager manager, string directory)
+    {
+        const string master = "disposable return password";
+        const string option = "Предлагать разблокировку при возвращении";
+        Window Active() => desktop.Windows.Last(w => w.IsVisible);
+        void Click(string title) => Active().GetVisualDescendants().OfType<Button>().Single(b =>
+            Equals(b.Content, title) || Avalonia.Automation.AutomationProperties.GetName(b) == title)
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        ToggleSwitch Toggle() => window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
+            Avalonia.Automation.AutomationProperties.GetName(t) == option);
+        void Session(bool locked)
+        {
+            if (OperatingSystem.IsWindows()) SendMessageW(window.TryGetPlatformHandle()!.Handle, 0x02B1, locked ? 7 : 8, 0);
+            else if (locked) window.OnComputerLocked();
+            else window.OnComputerUnlocked();
+        }
+        async Task<TextBox> Prompt(string name)
+        {
+            for (var i = 0; i < 80 && Active() == window; i++) await Task.Delay(25);
+            await Task.Delay(150);
+            if (Active() == window || manager.IsOpen)
+            {
+                var state = new[] { "promptOnReturn", "sessionAway", "unlockRequested", "promptingOnReturn", "busy", "pendingSystemLock" }
+                    .Select(k => k + "=" + typeof(StudioWindow).GetField(k, System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.NonPublic)?.GetValue(window));
+                throw new Exception($"Missing {name} prompt. Active={window.IsActive}, {window.WindowState}, {string.Join(", ", state)}");
+            }
+            var box = Active().GetVisualDescendants().OfType<TextBox>().Single();
+            if (Avalonia.Automation.AutomationProperties.GetName(box) != name || !box.IsFocused)
+                throw new Exception($"Missing {name} focus");
+            return box;
+        }
+        void Preview(string file)
+        {
+            if (Environment.GetEnvironmentVariable("STUDIO_TEST_PREVIEW") != "1") return;
+            var content = Active();
+            using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(PixelSize.FromSize(content.Bounds.Size, 1));
+            image.Render(content);
+            image.Save(Path.Combine(AppContext.BaseDirectory, file + ".png"));
+        }
+        window.RequestedThemeVariant = ThemeVariant.Dark;
+        window.Activate();
+        manager.Create(master);
+        Click("Настройки");
+        await Task.Delay(150);
+        if (Toggle().IsChecked != false) throw new Exception("Opt-in required");
+        Session(true); Session(false); await Task.Delay(150);
+        if (Active() != window || manager.IsOpen) throw new Exception("Unexpected prompt when disabled");
+        Toggle().IsChecked = true;
+        if (File.ReadAllText(Path.Combine(directory, "prompt-on-return.txt")) != "1") throw new Exception("Missing preference");
+        Session(true); Session(false); await Task.Delay(150);
+        if (Active() != window) throw new Exception("Prompt for a previously closed vault");
+        Console.WriteLine("PASS: unlock prompt opt-in and previously locked vault");
+        manager.Unlock(master);
+        Session(true);
+        await Task.Delay(100);
+        if (Active() != window || manager.IsOpen) throw new Exception("Prompt before return");
+        Session(false); Session(false);
+        var password = await Prompt("Мастер-пароль контейнера");
+        Preview("return-master");
+        Click("Показать");
+        if (!password.RevealPassword) throw new Exception("Missing password reveal");
+        password.Text = "wrong";
+        Click("Открыть"); await Task.Delay(150);
+        if (manager.IsOpen || password.RevealPassword || !string.IsNullOrEmpty(password.Text)) throw new Exception("Master password retry");
+        password.Text = master; Click("Открыть"); await Task.Delay(180);
+        if (!manager.IsOpen || Active() != window) throw new Exception("Master unlock failed");
+        manager.SetUsePinForSecrets(true);
+        Console.WriteLine("PASS: one return dialog, master password retry and successful authentication");
+        const string pinLabel = "Введите PIN для разблокировки";
+        Session(true); Session(false);
+        var pin = await Prompt(pinLabel);
+        Preview("return-pin");
+        var methods = Active().GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Ввести мастер-пароль"));
+        if (methods.Flyout != null) throw new Exception("Unexpected biometrics");
+        int selected = 0;
+        StudioWindow.AddUnlockMenu(methods, () => selected = 1, () => selected = 2);
+        await Task.Delay(150);
+        Preview("return-pin-options");
+        var choices = ((MenuFlyout)methods.Flyout!).Items.Cast<MenuItem>().ToArray();
+        if (choices.Length != 2 || !Equals(choices[0].Header, WindowsHello.Name) || !Equals(choices[1].Header, "Ввести мастер-пароль"))
+            throw new Exception("Unlock alternatives");
+        choices[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        if (selected != 2) throw new Exception("Hello handler");
+        choices[1].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        if (selected != 1) throw new Exception("Master handler");
+        pin.Text = "012"; await Task.Delay(100);
+        Session(true); Session(false);
+        var retry = await Prompt(pinLabel);
+        if (retry == pin || !string.IsNullOrEmpty(retry.Text)) throw new Exception("PIN not reset on relock");
+        Click("Отмена"); await Task.Delay(150);
+        Session(false); await Task.Delay(150);
+        if (Active() != window || !manager.CanResumeVault) throw new Exception("Cancel reopened or unlocked");
+        Console.WriteLine("PASS: direct master action, two-method menu, repeated lock, cancel and duplicate notification");
+        if (!manager.Resume("012345")) throw new Exception("Test PIN");
+        if (OperatingSystem.IsWindows())
+        {
+            window.WindowState = WindowState.Minimized;
+            await Task.Delay(250);
+            Session(true); Session(false); await Task.Delay(200);
+            if (Active() != window || window.WindowState != WindowState.Minimized) throw new Exception("Stole focus");
+            window.WindowState = WindowState.Normal;
+            window.Activate();
+        }
+        else { Session(true); Session(false); }
+        (await Prompt(pinLabel)).Text = "012345"; await Task.Delay(200);
+        if (!manager.IsOpen || Active() != window) throw new Exception("PIN unlock failed");
+        Toggle().IsChecked = false;
+        Session(true); Session(false); await Task.Delay(150);
+        if (Active() != window || manager.IsOpen || File.ReadAllText(Path.Combine(directory, "prompt-on-return.txt")) != "0")
+            throw new Exception("Cannot disable prompt");
+        Console.WriteLine("PASS: return, PIN authentication and opt-out");
     }
 
     [DllImport("user32.dll")]

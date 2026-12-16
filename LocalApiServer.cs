@@ -55,40 +55,47 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
             if (Target == null) return Selector(Id, Project, Name);
             if (Id != null || Project != null || Name != null || Credential) return false;
             if (Field == ApiField.Sops)
-                return Target.Id == null && Target.Name == null && Text(Target.Project) && Text(Target.File) && Text(Target.Path);
+                return Target.Name == null && Text(Target.Path) && Selector(Target.Id, Target.Project, Target.File);
             return Target.File == null && Target.Path == null && Selector(Target.Id, Target.Project, Target.Name);
         }
     }
 }
 
 internal sealed record LocalApiPeer(int Pid, long Started, string Image);
-internal sealed record SopsGrant(FileAttachment File, string FieldPath, string Digest);
-internal sealed record PasswordGrant(LocalApiPeer Peer, Guid Session, Guid Scope, Guid Entry, DateTimeOffset? Updated,
-    ApiField Field, SopsGrant? Sops = null);
+// An API client can recreate its Session within the same OS process.
+// Never use the caller-supplied session UUID to identify a process or a project.
+internal sealed record ApiGrant(LocalApiPeer Peer, Guid Vault, Guid Project, Guid? UnassignedEntry = null);
 
-internal sealed class PasswordGrants
+// Positive values are minutes. Only Studio's consent dialog selects this value.
+internal enum ApiDuration { Once = 0, Minutes15 = 15, Hour = 60, Hours2 = 120, Hours4 = 240, Hours8 = 480, Session = -1 }
+
+internal sealed class ApiGrants
 {
-    internal const long Lifetime = 2 * 60 * 60 * 1000;
-    private readonly Dictionary<PasswordGrant, long> expires = [];
+    private readonly Dictionary<ApiGrant, (long End, HashSet<ApiPermission> Categories)> active = [];
 
-    internal bool Allows(PasswordGrant key, long now) => key.Field != ApiField.PrivateKey && expires.TryGetValue(key, out var end) && now < end;
+    internal bool Allows(ApiGrant key, ApiPermission category, long now) =>
+        category != ApiPermission.PrivateKeys && active.TryGetValue(key, out var grant) &&
+        now < grant.End && grant.Categories.Contains(category);
 
-    internal void Allow(PasswordGrant key, long now)
+    internal void Allow(ApiGrant key, IEnumerable<ApiPermission> categories, ApiDuration duration, long now)
     {
-        if (key.Field == ApiField.PrivateKey) return;
-        foreach (var old in expires.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
-            expires.Remove(old);
-        if (expires.Count >= 256) expires.Clear();
-        expires[key] = now + Lifetime;
+        if (duration == ApiDuration.Once || !Enum.IsDefined(duration)) return;
+        var end = duration == ApiDuration.Session ? long.MaxValue : now + (long)duration * 60_000;
+        if (key.Project == Guid.Empty && key.UnassignedEntry == null) return;
+        var allowed = categories.Where(p => p != ApiPermission.PrivateKeys).ToHashSet();
+        if (allowed.Count == 0) return;
+        foreach (var old in active.Where(pair => pair.Value.End <= now).Select(pair => pair.Key).ToArray())
+            active.Remove(old);
+        if (active.Count >= 256) active.Clear();
+        active[key] = (end, allowed);
     }
 
     internal void Revoke(ApiPermission permission)
     {
-        foreach (var key in expires.Keys.Where(k => PasswordRequest.Permission(k.Field) == permission).ToArray())
-            expires.Remove(key);
+        foreach (var grant in active.Values) grant.Categories.Remove(permission);
     }
 
-    internal void Clear() => expires.Clear();
+    internal void Clear() => active.Clear();
 }
 
 // One local request per connection. Only the UI thread can authorize or touch the vault.

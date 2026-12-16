@@ -104,10 +104,19 @@ class Studio:
     def private_key(self, **selector):
         return self._request(False, "privateKey", **selector)[1]
 
-    def sops_secret(self, project, file, path):
-        if not all(isinstance(s, str) and s.strip() for s in (project, file, path)):
-            raise ValueError("Supply project, attached file and field path")
-        target = {"Kind": "sops", "Project": project, "File": file, "Path": path}
+    def sops_secret(self, project=None, file=None, path=None, *, file_id=None):
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("Supply a field path")
+        target = {"Kind": "sops", "Path": path}
+        if file_id is not None and project is None and file is None:
+            attachment = uuid.UUID(str(file_id))
+            if not attachment.int:
+                raise ValueError("Supply a non-empty file ID")
+            target["Id"] = str(attachment)
+        elif file_id is None and all(isinstance(s, str) and s.strip() for s in (project, file)):
+            target.update(Project=project, File=file)
+        else:
+            raise ValueError("Supply file_id or both project and file")
         return self._send({"Session": self._session, "Target": target})[1]
 
     def _request(self, credential, kind=None, *, entry_id=None, project=None, name=None):
@@ -134,7 +143,7 @@ class Studio:
             stream.flush()
             size, = struct.unpack("<i", _read(stream, 4))
             if size == -2:
-                raise LookupError("Ambiguous name, use entry_id or a unique file label")
+                raise LookupError("Ambiguous name, use entry_id for entries or file_id for SOPS")
             if size == -1:
                 raise PermissionError("Denied, busy or value unavailable")
             length, = struct.unpack("<i", _read(stream, 4))

@@ -10,6 +10,12 @@ internal sealed partial class StudioWindow
     private bool pendingSystemLock;
     private nint notificationWindow;
 
+    private bool promptOnReturn;
+    private bool sessionAway;
+    private bool unlockRequested;
+    private bool promptingOnReturn;
+    private string UnlockPromptPath => Path.Combine(preferences, "prompt-on-return.txt");
+
     private int idleMinutes = 15;
     private long lastActivity;
     private static readonly int[] IdleChoices = [0, 5, 15, 30, 60, 240];
@@ -24,6 +30,9 @@ internal sealed partial class StudioWindow
 
     private void WatchIdleTime()
     {
+        try { promptOnReturn = File.ReadAllText(UnlockPromptPath).Trim() == "1"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        Activated += (_, _) => QueueUnlockPrompt();
         var path = Path.Combine(preferences, "idle-minutes.txt");
         try
         {
@@ -31,15 +40,20 @@ internal sealed partial class StudioWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         lastActivity = Environment.TickCount64;
-        AddHandler(PointerMovedEvent, (_, _) => lastActivity = Environment.TickCount64, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
-        AddHandler(PointerPressedEvent, (_, _) => lastActivity = Environment.TickCount64, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
-        AddHandler(KeyDownEvent, (_, _) => lastActivity = Environment.TickCount64, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        void RecordActivity()
+        {
+            lastActivity = Environment.TickCount64;
+            if (unlockRequested) QueueUnlockPrompt();
+        }
+        AddHandler(PointerMovedEvent, (_, _) => RecordActivity(), Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        AddHandler(PointerPressedEvent, (_, _) => RecordActivity(), Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        AddHandler(KeyDownEvent, (_, _) => RecordActivity(), Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
         var timer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         timer.Tick += (_, _) =>
         {
             if (!manager.IsOpen) { lastActivity = Environment.TickCount64; return; }
             if (idleMinutes > 0 && Environment.TickCount64 - lastActivity >= idleMinutes * 60_000L)
-                OnComputerLocked();
+                LockForAbsence();
         };
         Opened += (_, _) => timer.Start();
         Closed += (_, _) => timer.Stop();
@@ -65,6 +79,52 @@ internal sealed partial class StudioWindow
         }
         button.Flyout = menu;
         return SettingRow(Ui.Text("Блокировка при бездействии"), button);
+    }
+
+    private Control UnlockPromptSetting()
+    {
+        var name = Ui.Text("Предлагать разблокировку при возвращении");
+        var toggle = new ToggleSwitch { IsChecked = promptOnReturn,
+            OnContent = Ui.Text("Вкл."), OffContent = Ui.Text("Выкл.") };
+        Avalonia.Automation.AutomationProperties.SetName(toggle, name);
+        toggle.IsCheckedChanged += (_, _) =>
+        {
+            bool enabled = toggle.IsChecked == true;
+            if (enabled == promptOnReturn) return;
+            try
+            {
+                Directory.CreateDirectory(preferences);
+                AtomicFile.WriteText(UnlockPromptPath, enabled ? "1" : "0");
+                promptOnReturn = enabled;
+                unlockRequested = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                toggle.IsChecked = promptOnReturn;
+                SetStatus(Ui.Text("Не удалось сохранить настройку разблокировки."), error: true);
+            }
+        };
+        return SettingRow(name, toggle, Ui.Text("После блокировки компьютера или бездействия Studio запросит PIN или мастер-пароль, если хранилище было открыто."));
+    }
+
+    private void QueueUnlockPrompt()
+    {
+        if (!unlockRequested || sessionAway || busy || pendingSystemLock) return;
+        // Activation and OS notifications can arrive in either order. Never activate a background window.
+        Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+        {
+            if (!unlockRequested || sessionAway || busy || pendingSystemLock || pinDialog != null ||
+                !IsVisible || !IsActive || WindowState == WindowState.Minimized) return;
+            unlockRequested = false;
+            if (!promptOnReturn || manager.IsOpen || !manager.Exists) return;
+            promptingOnReturn = true;
+            try
+            {
+                var title = Ui.Text("Разблокировка секретов");
+                await RunAction(() => manager.CanResumeVault ? UnlockWithPin(title) : OpenContainer(title));
+            }
+            finally { promptingOnReturn = false; }
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     private void RefreshSessionActions()
@@ -133,17 +193,70 @@ internal sealed partial class StudioWindow
     private Button CancelSettings() => Action(Ui.Text("Отмена"), () => { Settings(); return Task.CompletedTask; });
     private static TextBox PinInput() => new() { PasswordChar = '●', MaxLength = StudioPin.MaxLength, IsUndoEnabled = false };
 
+    private Control UnlockHeading(string prompt)
+    {
+        var icon = Glyph(LockIcon);
+        icon.Width = icon.Height = 22;
+        Paint(icon, PathIcon.ForegroundProperty, "AccentInk");
+        var badge = new Border { Width = 48, Height = 48, CornerRadius = new Avalonia.CornerRadius(24),
+            HorizontalAlignment = HorizontalAlignment.Center, Child = icon };
+        Paint(badge, Border.BackgroundProperty, "Tint");
+        var heading = Label(prompt, 19);
+        heading.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+        heading.TextAlignment = Avalonia.Media.TextAlignment.Center;
+        return new StackPanel { Spacing = 12, Children = { badge, heading } };
+    }
+
+    private static Control UnlockActions(params Button[] actions)
+    {
+        foreach (var action in actions)
+        {
+            action.MinHeight = 36;
+            action.MinWidth = 82;
+            action.HorizontalContentAlignment = HorizontalAlignment.Center;
+            action.VerticalContentAlignment = VerticalAlignment.Center;
+        }
+        var buttons = Row(actions);
+        buttons.HorizontalAlignment = HorizontalAlignment.Center;
+        return buttons;
+    }
+
+    private enum UnlockMethod { MasterPassword, Biometric }
+
+    internal static void AddUnlockMenu(Button methods, Action master, Action biometric)
+    {
+        var title = Ui.Text("Другие способы разблокировки");
+        var arrow = Glyph("M2 5L12 15L22 5L24 7L12 19L0 7Z");
+        arrow.Width = 12;
+        arrow.Height = 8;
+        arrow.VerticalAlignment = VerticalAlignment.Center;
+        methods.Content = Row(Label(title, 14), arrow);
+        Avalonia.Automation.AutomationProperties.SetName(methods, title);
+        var menu = new MenuFlyout();
+        var hello = new MenuItem { Header = WindowsHello.Name };
+        var password = new MenuItem { Header = Ui.Text("Ввести мастер-пароль") };
+        hello.Click += (_, _) => biometric();
+        password.Click += (_, _) => master();
+        menu.Items.Add(hello);
+        menu.Items.Add(password);
+        methods.Flyout = menu;
+    }
+
     private Task UnlockWithPin() => UnlockWithPin(null);
 
     private async Task UnlockWithPin(string? dialogTitle)
     {
+        unlockRequested = false;
         var pin = PinInput();
         var dialog = PinWindow(dialogTitle ?? (section == settingsNav ? Ui.Text("Перенос хранилища") : SectionTitle()));
         var prompt = Ui.Text("Введите PIN для разблокировки");
         Avalonia.Automation.AutomationProperties.SetName(pin, prompt);
-        var heading = Label(prompt, 18);
-        heading.TextAlignment = Avalonia.Media.TextAlignment.Center;
+        int? expectedLength = manager.PinDigits is >= StudioPin.MinLength and <= StudioPin.MaxLength
+            ? manager.PinDigits : null;
+        var heading = UnlockHeading(expectedLength == null ? Ui.Text("Введите PIN и нажмите Enter") : prompt);
         var dots = Label("_", 24);
+        dots.LetterSpacing = 4;
+        Paint(dots, TextBlock.ForegroundProperty, "AccentInk");
         dots.HorizontalAlignment = HorizontalAlignment.Center;
         dots.VerticalAlignment = VerticalAlignment.Center;
         dots.IsHitTestVisible = false;
@@ -152,27 +265,33 @@ internal sealed partial class StudioWindow
         var error = ErrorLabel("");
         error.TextAlignment = Avalonia.Media.TextAlignment.Center;
         error.IsVisible = false;
-        var master = new Button { Content = Ui.Text("Ввести мастер-пароль") };
-        var hello = new Button { Content = WindowsHello.Name, IsEnabled = false };
-        Button? alternative = null;
+        var methods = new Button { Content = Ui.Text("Ввести мастер-пароль") };
+        UnlockMethod? alternative = null;
         string? recoveryFailure = null;
-        void Choose(Button button)
+        void Choose(UnlockMethod method)
         {
-            alternative = button;
-            pinDialog?.Close(false);
+            if (pendingSystemLock || !dialog.IsVisible) return;
+            alternative = method;
+            dialog.Close(false);
         }
-        master.Click += (_, _) => Choose(master);
-        hello.Click += (_, _) => Choose(hello);
-        if (WindowsHello.Supported && manager.HelloEnabled) _ = CheckHelloAvailability(hello);
+        methods.Click += (_, _) =>
+        {
+            if (methods.Flyout == null) Choose(UnlockMethod.MasterPassword);
+        };
+        if (WindowsHello.Supported && manager.CanResumeWithHello)
+        {
+            dialog.Opened += async (_, _) =>
+            {
+                if (await WindowsHello.UnavailableReason() == null && dialog.IsVisible && !pendingSystemLock)
+                    AddUnlockMenu(methods, () => Choose(UnlockMethod.MasterPassword), () => Choose(UnlockMethod.Biometric));
+            };
+        }
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
-        var actions = WindowsHello.Supported ? Row(hello, master, cancel) : Row(master, cancel);
-        actions.HorizontalAlignment = HorizontalAlignment.Center;
-        dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(22), Spacing = 12,
-            Children = { heading, entry, actions, error } };
-        int? expectedLength = manager.PinDigits is >= StudioPin.MinLength and <= StudioPin.MaxLength
-            ? manager.PinDigits : null;
-        if (expectedLength == null) heading.Text = Ui.Text("Введите PIN и нажмите Enter");
+        var feedback = new Border { MinHeight = 24, Child = error };
+        dialog.Width = 420;
+        dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(24), Spacing = 10,
+            Children = { heading, entry, feedback, UnlockActions(methods, cancel) } };
         pin.TextChanged += (_, _) => CheckPin(false);
         pin.KeyDown += (_, e) =>
         {
@@ -213,8 +332,8 @@ internal sealed partial class StudioWindow
         try { await dialog.ShowDialog<bool>(this); }
         finally { pin.Text = ""; pinDialog = null; }
         if (pendingSystemLock) return;
-        if (alternative == master) { await OpenContainer(dialogTitle); return; }
-        if (alternative == hello)
+        if (alternative == UnlockMethod.MasterPassword) { await OpenContainer(dialogTitle); return; }
+        if (alternative == UnlockMethod.Biometric)
         {
             var verified = await manager.ResumeWithHello(TryGetPlatformHandle()?.Handle ?? 0);
             if (pendingSystemLock) return;
@@ -233,7 +352,8 @@ internal sealed partial class StudioWindow
     {
         if (OperatingSystem.IsMacOS())
         {
-            MacSecurity.Locked callback = () => Avalonia.Threading.Dispatcher.UIThread.Post(OnComputerLocked);
+            MacSecurity.SessionChanged callback = locked =>
+                Avalonia.Threading.Dispatcher.UIThread.Post(locked != 0 ? OnComputerLocked : OnComputerUnlocked);
             Opened += (_, _) => MacSecurity.studio_watch(callback);
             Closed += (_, _) => { MacSecurity.studio_watch(null); GC.KeepAlive(callback); };
             return;
@@ -244,7 +364,7 @@ internal sealed partial class StudioWindow
             Opened += async (_, _) =>
             {
                 if (!LinuxSession.DisableDumps()) SetStatus(Ui.Text("Не удалось отключить дампы памяти."), error: true);
-                await LinuxSession.Watch(OnComputerLocked,
+                await LinuxSession.Watch(OnComputerLocked, OnComputerUnlocked,
                     () => SetStatus(Ui.Text("Автоблокировка Linux недоступна. Блокируйте секреты вручную."), error: true), stop.Token);
             };
             Closed += (_, _) => stop.Cancel();
@@ -273,13 +393,30 @@ internal sealed partial class StudioWindow
     private nint OnSessionMessage(nint hwnd, uint message, nint reason, nint data, ref bool handled)
     {
         const uint sessionChange = 0x02B1;
-        const int sessionLock = 7;
-        if (message == sessionChange && reason == sessionLock) OnComputerLocked();
+        const int sessionLock = 7, sessionUnlock = 8;
+        if (message == sessionChange)
+        {
+            if (reason == sessionLock) OnComputerLocked();
+            else if (reason == sessionUnlock) OnComputerUnlocked();
+        }
         return 0;
+    }
+
+    internal void OnComputerUnlocked()
+    {
+        sessionAway = false;
+        QueueUnlockPrompt();
     }
 
     internal void OnComputerLocked()
     {
+        sessionAway = true;
+        LockForAbsence();
+    }
+
+    private void LockForAbsence()
+    {
+        if (promptOnReturn && (manager.IsOpen || promptingOnReturn)) unlockRequested = true;
         secureClipboard.Clear();
         if (busy)
         {

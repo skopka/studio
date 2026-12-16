@@ -15,17 +15,41 @@ internal static class LocalApiTests
         {
             if (!success) throw new Exception(step);
         }
-        var grants = new PasswordGrants();
-        var key = new PasswordGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null, ApiField.Password);
-        grants.Allow(key, 0);
-        Check(grants.Allows(key, PasswordGrants.Lifetime - 1) && !grants.Allows(key, PasswordGrants.Lifetime), "Absolute expiry");
-        foreach (var other in new[] { key with { Session = Guid.NewGuid() }, key with { Peer = key.Peer with { Started = 3 } },
-            key with { Peer = key.Peer with { Pid = 4 } }, key with { Peer = key.Peer with { Image = "other" } }, key with { Scope = Guid.NewGuid() }, key with { Field = ApiField.Credential },
-            key with { Entry = Guid.NewGuid() }, key with { Updated = DateTimeOffset.UtcNow } })
-            Check(!grants.Allows(other, 1), "Grant isolation");
+        var grants = new ApiGrants();
+        var key = new ApiGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid());
+        var categories = Enum.GetValues<ApiPermission>();
+        foreach (var duration in new[] { ApiDuration.Once, (ApiDuration)999 })
+        {
+            grants.Allow(key, categories, duration, 0);
+            Check(!grants.Allows(key, ApiPermission.Passwords, 0), "Cannot cache one-time or unknown duration");
+        }
+        foreach (var (duration, minutes) in new[] { (ApiDuration.Minutes15, 15), (ApiDuration.Hour, 60),
+            (ApiDuration.Hours2, 120), (ApiDuration.Hours4, 240), (ApiDuration.Hours8, 480) })
+        {
+            const long start = 10_000_000_000;
+            grants.Allow(key, categories, duration, start);
+            var end = start + minutes * 60_000L;
+            Check(grants.Allows(key, ApiPermission.Sops, end - 1) &&
+                !grants.Allows(key, ApiPermission.Sops, end), "Absolute expiry " + duration);
+        }
+        grants.Allow(key, categories, ApiDuration.Session, 0);
+        foreach (var category in categories)
+            Check(grants.Allows(key, category, 30L * 24 * 60 * 60 * 1000) == (category != ApiPermission.PrivateKeys),
+                "Session scope " + category);
+        Console.WriteLine("PASS: one-time requests, all five absolute deadlines and session lifetime");
+        foreach (var other in new[] { key with { Peer = key.Peer with { Started = 3 } },
+            key with { Peer = key.Peer with { Pid = 4 } }, key with { Peer = key.Peer with { Image = "other" } },
+            key with { Vault = Guid.NewGuid() }, key with { Project = Guid.NewGuid() } })
+            Check(!grants.Allows(other, ApiPermission.Passwords, 1), "Process, vault and project isolation");
+        var loose = key with { Project = Guid.Empty, UnassignedEntry = Guid.NewGuid() };
+        grants.Allow(loose, [ApiPermission.Passwords], ApiDuration.Hour, 0);
+        Check(grants.Allows(loose, ApiPermission.Passwords, 1) &&
+            !grants.Allows(loose with { UnassignedEntry = Guid.NewGuid() }, ApiPermission.Passwords, 1), "Unassigned entry isolation");
+        grants.Revoke(ApiPermission.Sops);
+        Check(!grants.Allows(key, ApiPermission.Sops, 1) && grants.Allows(key, ApiPermission.Passwords, 1), "Category revocation");
         grants.Clear();
-        Check(!grants.Allows(key, 1), "Revocation");
-        Console.WriteLine("PASS: fixed two-hour grants, process, session, vault, entry, revision and field scopes");
+        Check(!grants.Allows(key, ApiPermission.Passwords, 1), "Revocation");
+        Console.WriteLine("PASS: process, vault, project, category and unassigned entry scopes");
 
         const string master = "disposable test password";
         manager.Create(master);
@@ -82,10 +106,26 @@ internal static class LocalApiTests
             manager.PasswordMatches(privateQuery).Single() == manager.AllTitles.Single(t => t.Id == identity.Id) &&
             manager.PasswordMatches(Query(new("token", identity.Id))).Length == 0 &&
             manager.PasswordMatches(Query(new("publicKey", token.Id))).Length == 0, "Request type isolation");
-        var once = key with { Field = ApiField.PrivateKey };
-        grants.Allow(once, 0);
-        Check(!grants.Allows(once, 1), "Never cache private keys");
+        var otherProject = manager.SaveProject(new StudioProject(Guid.Empty, "Other") { Entries = [token.Id, identity.Id] });
+        var otherConfig = Path.Combine(directory, "second.json");
+        await File.WriteAllTextAsync(otherConfig, ciphertext);
+        manager.SelectProject(otherProject.Id);
+        manager.ConfigureFile(otherConfig, otherProject.Id, "JSON", identity.Id, displayName: "Second");
+        var otherFileId = manager.Attachment(otherConfig)!.Id;
+        manager.SelectProject(Guid.Empty);
         var link = manager.Attachment(file)!;
+        var byId = new ApiTarget("sops", link.Id, Path: "db.password");
+        Check(Query(byId).Valid && manager.ApiFiles(byId).Single() == link &&
+            !Query(byId with { Id = Guid.Empty }).Valid && !Query(byId with { Path = null }).Valid &&
+            !Query(byId with { Project = "Work" }).Valid && !Query(byId with { File = "Database" }).Valid &&
+            !Query(byId with { Name = "Database" }).Valid, "Exclusive file ID or project/file selector");
+        var oldId = manager.Attachment(otherFile)!.Id;
+        manager.ConfigureFile(otherFile, project.Id, "JSON", Guid.Empty, displayName: "Database");
+        Check(manager.ApiFiles(new("sops", Project: "Work", File: "Database")).Length == 2 &&
+            manager.ApiFiles(byId with { Id = oldId }).Single().Path == otherFile, "Ambiguous label resolved by ID");
+        manager.ConfigureFile(otherFile, Guid.Empty, null, Guid.Empty);
+        manager.ConfigureFile(otherFile, project.Id, "JSON", Guid.Empty, displayName: "Unbound");
+        Check(manager.ApiFiles(byId with { Id = oldId }).Length == 0, "Stale file ID after reattachment");
         Check(manager.ApiFileKey(link)?.Id == identity.Id && manager.ApiFileKey(manager.Attachment(otherFile)!) == null,
             "Attached age key required");
         Check(manager.ApiFiles(new("sops", Project: "Other", File: "Database")).Length == 0 &&
@@ -162,6 +202,8 @@ internal static class LocalApiTests
         async Task Prompt(Process shell, string action)
         {
             await Wait(shell, () => Active() != window && Active().Title.EndsWith("PID " + shell.Id));
+            if (action == "Разрешить один раз")
+                Check(!Active().GetVisualDescendants().OfType<ComboBox>().Any(), "Private key must not offer durations");
             Click(action);
             await Task.Delay(100);
         }
@@ -189,15 +231,12 @@ internal static class LocalApiTests
                     raise RuntimeError("ambiguous request accepted")
                 except LookupError:
                     pass
+                assert api.sops_secret(file_id="{{link.Id}}", path="db.password") == "test-value"
                 p = api.password(project="Work", name="Login")
                 assert p == "абв-1234"
                 assert api.password(entry_id="{{title.Id}}") == p
                 assert api.credential(entry_id="{{title.Id}}") == ("sample", p)
-                try:
-                    Studio({{Environment.ProcessId}}).password(entry_id="{{title.Id}}")
-                    raise RuntimeError("unexpected grant reuse")
-                except PermissionError:
-                    pass
+                assert Studio({{Environment.ProcessId}}).password(entry_id="{{title.Id}}") == p
                 def denied(f, *args, **kwargs):
                     try:
                         f(*args, **kwargs)
@@ -214,13 +253,27 @@ internal static class LocalApiTests
                 for path in ["db", "open", "sops.mac", "db.missing", "db.*"]:
                     denied(api.sops_secret, "Work", "Database", path)
                 denied(api.sops_secret, "Work", "Unbound", "db.password")
+                denied(api.sops_secret, file_id="{{oldId}}", path="db.password")
+                denied(api.sops_secret, file_id="{{identity.Id}}", path="db.password")
+                denied(api.sops_secret, file_id="{{link.Id}}", path="db")
+                try:
+                    api.sops_secret("Work", "Database", "db.password", file_id="{{link.Id}}")
+                    raise RuntimeError("combined file selectors accepted")
+                except ValueError:
+                    pass
+                assert api.sops_secret(file_id="{{link.Id}}", path="db.password") == "test-value"
                 assert api.sops_secret("Work", "Database", "db.password") == "test-value"
                 assert api.sops_secret("Work", "config.json", "$.db.password") == "test-value"
                 assert api.sops_secret("Work", "Database", "items[0]") == "42"
+                assert api.sops_secret("Work", "fixture-YAML", "db.token") == "hello"
+                denied(api.token, project="Other", name="Token")
+                denied(api.sops_secret, file_id="{{otherFileId}}", path="db.password")
+                assert api.token(project="Other", name="Token") == "sample"
+                assert api.sops_secret(file_id="{{otherFileId}}", path="db.password") == "test-value"
                 print("next", flush=True)
                 input()
                 denied(api.token, entry_id="{{token.Id}}")
-                denied(api.sops_secret, "Work", "Database", "db.password")
+                assert api.sops_secret(file_id="{{link.Id}}", path="db.password") == "test-value"
                 assert api.private_key(entry_id="{{identity.Id}}").startswith("AGE-SECRET-KEY-")
                 denied(api.private_key, entry_id="{{identity.Id}}")
                 assert api.private_key(entry_id="{{sshTitle.Id}}").startswith("-----BEGIN ")
@@ -234,10 +287,32 @@ internal static class LocalApiTests
                 await Wait(client, () => Active() != window && Active().Title.EndsWith("PID " + client.Id));
                 Check(Active().GetVisualDescendants().OfType<TextBlock>().Any(t =>
                     t.Text?.Contains("python", StringComparison.OrdinalIgnoreCase) == true), "Missing client image");
-                Click("Разрешить на 2 часа");
-                await Prompt(client, "Разрешить на 2 часа");
+                string DialogText() => string.Join("\n", Active().GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+                var text = DialogText();
+                Check(text.Contains(link.Id.ToString()) && text.Contains("Work") && text.Contains("$.db.password") &&
+                    text.Contains("Весь проект") && text.Contains("Пароли и токены") &&
+                    text.Contains("Значения из файлов SOPS") && text.Contains("Публичные ключи"),
+                    "Approval must show the resolved project, file and categories");
+                ComboBox Duration() => Active().GetVisualDescendants().OfType<ComboBox>().Single();
+                var picker = Duration();
+                Check(picker.SelectedIndex == 3 && picker.Items.Cast<string>().SequenceEqual(
+                    ["Один раз", "15 минут", "1 час", "2 часа", "4 часа", "8 часов", "До конца сеанса"]), "Duration choices");
+                picker.SelectedIndex = 0;
+                Check(DialogText().Contains("Только текущий запрос") && !DialogText().Contains("Весь проект"), "One-time scope");
+                Click("Разрешить");
+                await Wait(client, () => Active() != window && DialogText().Contains("Пароль · Login"));
+                Check(Duration().SelectedIndex == 3, "A new approval should default to two hours");
+                Duration().SelectedIndex = 6;
+                Check(DialogText().Contains("До завершения процесса") && DialogText().Contains("Весь проект"), "Session scope");
+                Click("Разрешить");
+                Console.WriteLine("PASS: one-time SOPS approval followed by separate project session consent");
+                // Shared token and shared age key do not grant access to another named project.
+                await Wait(client, () => Active() != window && Active().Title.EndsWith("PID " + client.Id));
+                Check(Active().GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                    t.Text?.Contains("Проект · Other") == true && !t.Text.Contains("Проект · Work")), "Wrong grant project");
+                Click("Отклонить");
                 await Prompt(client, "Отклонить");
-                for (int i = 0; i < 5; i++) await Prompt(client, "Разрешить на 2 часа");
+                await Prompt(client, "Разрешить");
                 await Next(client);
                 Toggle("Пароли и токены").IsChecked = false;
                 await Task.Delay(100);
@@ -254,17 +329,16 @@ internal static class LocalApiTests
                 await Permit("Приватные ключи");
                 await File.WriteAllTextAsync(file, ciphertext + "\n");
                 await client.StandardInput.WriteLineAsync("continue");
-                await Prompt(client, "Отклонить");
                 await Prompt(client, "Разрешить один раз");
                 await Prompt(client, "Отклонить");
                 await Prompt(client, "Разрешить один раз");
                 await Next(client);
                 await Permit("Пароли и токены");
                 await client.StandardInput.WriteLineAsync("continue");
-                await Prompt(client, "Разрешить на 2 часа");
+                await Prompt(client, "Разрешить");
                 await Wait(client, () => client.HasExited);
                 Check(client.ExitCode == 0, "Python session failed");
-                Console.WriteLine("PASS: Python tokens, SSH/age keys, per-request consent, revocation and SOPS field/file scopes");
+                Console.WriteLine("PASS: one approval per process and project, shared entries, SOPS files, private key prompts and revocation");
             }
             finally { if (!client.HasExited) client.Kill(); }
             // Disconnect while Studio is waiting for consent. No orphan dialog or grant.
@@ -314,7 +388,7 @@ internal static class LocalApiTests
             Check(Active() == window && Toggle().IsChecked == true && Toggle("Приватные ключи").IsChecked == false,
                 "No PIN configured, private access reset");
             Toggle().IsChecked = false;
-            Console.WriteLine("PASS: Python client, process image, ambiguous lookup, grant reuse, field/session isolation, no-PIN opt-in");
+            Console.WriteLine("PASS: Python client, process image, ambiguous lookup, grant reuse across client sessions, project isolation, no-PIN opt-in");
             return;
         }
 
@@ -338,6 +412,9 @@ internal static class LocalApiTests
             $t.Dispose()
             $pub = Get-SkopkaPublicKey -Id '{{identity.Id}}'
             if ($pub -cne '{{age.Public}}') { throw 'Public key' }
+            $valueById = Get-SkopkaSopsSecret -FileId '{{link.Id}}' -Path db.password
+            if ($valueById -isnot [securestring] -or $valueById.Length -ne 10) { throw 'SOPS field by ID' }
+            $valueById.Dispose()
             $v = Get-SkopkaSopsSecret -Project Work -File Database -Path db.password
             if ($v -isnot [securestring] -or $v.Length -ne 10) { throw 'SOPS field' }
             $v.Dispose()
@@ -351,7 +428,7 @@ internal static class LocalApiTests
             """);
         try
         {
-            await Prompt(ps, "Разрешить на 2 часа");
+            await Prompt(ps, "Разрешить");
             await Next(ps);
             using (var other = Run("try { $null = Get-SkopkaPassword -Project Work -Name Login; exit 7 } catch { exit 0 }"))
             {
@@ -370,7 +447,6 @@ internal static class LocalApiTests
             await Wait(ps, () => Active() != window && Active().GetVisualDescendants().OfType<TextBox>().Any());
             Active().GetVisualDescendants().OfType<TextBox>().Single().Text = master;
             Click("Открыть");
-            for (int i = 0; i < 4; i++) await Prompt(ps, "Разрешить на 2 часа");
             await Prompt(ps, "Разрешить один раз");
             await Prompt(ps, "Отклонить");
             await Next(ps);

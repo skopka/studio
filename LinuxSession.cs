@@ -13,7 +13,7 @@ internal static class LinuxSession
 
     public static bool DisableDumps() => prctl(4 /* PR_SET_DUMPABLE */, 0, 0, 0, 0) == 0;
 
-    public static async Task Watch(Action locked, Action unavailable, CancellationToken stop)
+    public static async Task Watch(Action locked, Action unlocked, Action unavailable, CancellationToken stop)
     {
         bool? previous = null;
         bool reportedUnavailable = false;
@@ -24,6 +24,7 @@ internal static class LinuxSession
             if (state != previous || state == null && !reportedUnavailable)
             {
                 if (state == true || (state == null && previous != null)) locked();
+                if (state == false && previous != false) unlocked();
                 if (state == null) unavailable();
             }
             reportedUnavailable = state == null;

@@ -45,7 +45,7 @@ namespace Skopka.Studio
                     using (var reader = new BinaryReader(pipe))
                     {
                         int bytes = reader.ReadInt32();
-                        if (bytes == -2) throw new IOException("Multiple matches. Use an entry ID or a unique file label.");
+                        if (bytes == -2) throw new IOException("Multiple matches. Use -Id for an entry or -FileId for a SOPS file.");
                         if (bytes == -1) throw new IOException("Request denied, Studio busy, or value unavailable.");
                         int length = reader.ReadInt32();
                         if (bytes <= 0 || bytes > 65536 || bytes % 2 != 0 || length < 0 || length > 65536 || length % 2 != 0)
@@ -79,8 +79,13 @@ function Request-StudioPassword {
         $query.Target = $target
     }
     if ($Kind -eq 'sops') {
-        $target.Project = $Parameters.Project
-        $target.File = $Parameters.File
+        if ($Parameters.ContainsKey('FileId')) {
+            if ($Parameters.FileId -eq [guid]::Empty) { throw 'Supply a non-empty file ID.' }
+            $target.Id = $Parameters.FileId.ToString()
+        } else {
+            $target.Project = $Parameters.Project
+            $target.File = $Parameters.File
+        }
         $target.Path = $Parameters.Path
     } elseif ($Parameters.ContainsKey('Id')) {
         $target.Id = $Parameters.Id.ToString()
@@ -150,10 +155,11 @@ function Get-SkopkaPrivateKey {
 }
 
 function Get-SkopkaSopsSecret {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Name')]
     param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Project,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$File,
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Project,
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$File,
+        [Parameter(Mandatory, ParameterSetName='Id')][Alias('Id')][guid]$FileId,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path
     )
     Request-StudioPassword $PSBoundParameters $false 'sops'

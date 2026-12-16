@@ -27,16 +27,16 @@ internal sealed partial class StudioWindow
 
     private Task<bool> ConfirmCredential(string title, string prompt, string confirm,
         TextBox password, Action<string> authenticate, string? description = null, bool destructive = false,
-        IReadOnlyList<Control>? fields = null, CheckBox? confirmation = null, Window? owner = null) =>
+        IReadOnlyList<Control>? fields = null, CheckBox? confirmation = null, Window? owner = null, bool unlockVault = false) =>
         ConfirmCredentialAsync(title, prompt, confirm, password, value =>
         {
             authenticate(value);
             return Task.CompletedTask;
-        }, description, destructive, fields, confirmation, owner);
+        }, description, destructive, fields, confirmation, owner, unlockVault);
 
     private async Task<bool> ConfirmCredentialAsync(string title, string prompt, string confirm,
         TextBox password, Func<string, Task> authenticate, string? description = null, bool destructive = false,
-        IReadOnlyList<Control>? fields = null, CheckBox? confirmation = null, Window? owner = null)
+        IReadOnlyList<Control>? fields = null, CheckBox? confirmation = null, Window? owner = null, bool unlockVault = false)
     {
         var dialog = PinWindow(title);
         AutomationProperties.SetName(password, prompt);
@@ -47,8 +47,14 @@ internal sealed partial class StudioWindow
         cancel.Click += (_, _) => dialog.Close(false);
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
         if (description != null) panel.Children.Add(Label(description));
-        var heading = Label(prompt);
-        panel.Children.Add(heading);
+        if (unlockVault)
+        {
+            panel.Children.Add(UnlockHeading(prompt));
+            InputTools(password, RevealButton(password));
+            password.MinHeight = 40;
+            error.TextAlignment = TextAlignment.Center;
+        }
+        else panel.Children.Add(Label(prompt));
         panel.Children.Add(password);
         if (fields != null) foreach (var field in fields) panel.Children.Add(field);
         if (confirmation != null)
@@ -57,12 +63,13 @@ internal sealed partial class StudioWindow
             confirmation.IsCheckedChanged += (_, _) => submit.IsEnabled = confirmation.IsChecked == true;
         }
         panel.Children.Add(error);
-        panel.Children.Add(Row(submit, cancel));
+        panel.Children.Add(unlockVault ? UnlockActions(submit, cancel) : Row(submit, cancel));
         dialog.Content = panel;
         async Task Submit()
         {
             if (pendingSystemLock || !submit.IsEnabled) return;
             var entered = password.Text ?? "";
+            password.RevealPassword = false;
             password.Text = "";
             try
             {

@@ -223,11 +223,16 @@ internal sealed partial class StudioWindow : Window
 
     private Func<bool>? hasChanges;
 
-    private async Task<bool> ConfirmDiscard(Window? owner = null, string? message = null, string? title = null,
-        string discard = "Да", string keep = "Нет")
+    private Task<bool> ConfirmDiscard(Window? owner = null, string? message = null, string? title = null,
+        string discard = "Да", string keep = "Нет") =>
+        ConfirmAction(title ?? Ui.Text("Несохранённые изменения"),
+            Label(message ?? Ui.Text("Есть несохранённые изменения. Если продолжить, они будут потеряны. Продолжить без сохранения?")),
+            discard, keep, owner);
+
+    private async Task<bool> ConfirmAction(string title, Control content, string discard, string keep, Window? owner = null)
     {
         if (pendingSystemLock) return false;
-        var dialog = PinWindow(title ?? Ui.Text("Несохранённые изменения"));
+        var dialog = PinWindow(title);
         var yes = new Button { Content = Ui.Text(discard), MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
         yes.Classes.Add("danger");
         var no = new Button { Content = Ui.Text(keep), IsCancel = true, IsDefault = true,
@@ -235,8 +240,7 @@ internal sealed partial class StudioWindow : Window
         yes.Click += (_, _) => dialog.Close(true);
         no.Click += (_, _) => dialog.Close(false);
         dialog.Content = new StackPanel { Margin = new Thickness(24), Spacing = 18, Children = {
-            Label(message ?? Ui.Text("Есть несохранённые изменения. Если продолжить, они будут потеряны. Продолжить без сохранения?")),
-            Row(yes, no) } };
+            content, Row(yes, no) } };
         dialog.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => no.Focus(), Avalonia.Threading.DispatcherPriority.Input);
         var previous = pinDialog;
         pinDialog = dialog;
@@ -289,6 +293,7 @@ internal sealed partial class StudioWindow : Window
                 pendingSystemLock = false;
                 LockStudio(false);
                 if (Content is Control shell) shell.IsVisible = true;
+                QueueUnlockPrompt();
             }
             body.IsEnabled = true;
             editorCommands.IsEnabled = section != sopsNav || returnToCard == null;

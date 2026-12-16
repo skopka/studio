@@ -592,7 +592,7 @@ internal sealed partial class StudioWindow
                 ? Ui.Text("Первый раз за сеанс введите мастер-пароль. Затем контейнер можно открывать по PIN.")
                 : Ui.Text("Сначала настройте PIN Studio."));
         }
-        Card(title, pinControls, divider, password, IdleSetting(), unlock, LocalApiSetting());
+        Card(title, pinControls, divider, password, IdleSetting(), unlock, UnlockPromptSetting(), LocalApiSetting());
         Card(Label(Ui.Text("Перенос хранилища"), 19), TransferButtons());
         AboutCard();
     }
@@ -642,8 +642,9 @@ internal sealed partial class StudioWindow
 
     private async Task OpenContainer(string? dialogTitle)
     {
+        unlockRequested = false;
         var opened = await ConfirmCredential(dialogTitle ?? Ui.Text("Открыть контейнер"), Ui.Text("Мастер-пароль контейнера"),
-            Ui.Text("Открыть"), MasterInput(), manager.Unlock);
+            Ui.Text("Открыть"), MasterInput(), manager.Unlock, unlockVault: true);
         if (opened && !pendingSystemLock) AfterAuthentication();
         else SetStatus("");
     }

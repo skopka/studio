@@ -84,23 +84,32 @@ int studio_touch(const char *reason) {
 }
 
 static NSMutableArray *tokens;
-static id screenToken;
-void studio_watch(void (*locked)(void)) {
+static id screenToken, unlockToken;
+void studio_watch(void (*changed)(int)) {
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     for (id token in tokens) [workspace removeObserver:token];
     tokens = nil;
     NSDistributedNotificationCenter *center = NSDistributedNotificationCenter.defaultCenter;
     if (screenToken) [center removeObserver:screenToken];
-    screenToken = nil;
-    if (!locked) return;
+    if (unlockToken) [center removeObserver:unlockToken];
+    screenToken = unlockToken = nil;
+    if (!changed) return;
     tokens = [NSMutableArray array];
+    __block BOOL screenLocked = NO;
     for (NSString *name in @[NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
                               NSWorkspaceScreensDidSleepNotification]) {
         [tokens addObject:[workspace addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(NSNotification *note) { locked(); }]];
+            usingBlock:^(NSNotification *note) { changed(1); }]];
+    }
+    for (NSString *name in @[NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceDidWakeNotification,
+                              NSWorkspaceScreensDidWakeNotification]) {
+        [tokens addObject:[workspace addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *note) { if (!screenLocked) changed(0); }]];
     }
     screenToken = [center addObserverForName:@"com.apple.screenIsLocked" object:nil queue:NSOperationQueue.mainQueue
-        usingBlock:^(NSNotification *note) { locked(); }];
+        usingBlock:^(NSNotification *note) { screenLocked = YES; changed(1); }];
+    unlockToken = [center addObserverForName:@"com.apple.screenIsUnlocked" object:nil queue:NSOperationQueue.mainQueue
+        usingBlock:^(NSNotification *note) { screenLocked = NO; changed(0); }];
 }
 
 // Only enable key import for the system OpenSSH agent.

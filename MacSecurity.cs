@@ -14,8 +14,8 @@ internal sealed class MacSecurity : SafeHandleZeroOrMinusOneIsInvalid
     [DllImport(Library)] private static extern int studio_unwrap(MacSecurity key, byte[] input, int length, [Out] byte[] output);
     [DllImport(Library)] private static extern void studio_release(nint key);
     [DllImport(Library)] internal static extern int studio_touch([MarshalAs(UnmanagedType.LPUTF8Str)] string? reason);
-    internal delegate void Locked();
-    [DllImport(Library)] internal static extern void studio_watch(Locked? callback);
+    internal delegate void SessionChanged(int locked);
+    [DllImport(Library)] internal static extern void studio_watch(SessionChanged? callback);
     [DllImport(Library)] internal static extern int studio_peer(System.Net.Sockets.SafeSocketHandle socket);
 
     internal static MacSecurity Wrap(byte[] key, bool hardware, out byte[] wrapped)

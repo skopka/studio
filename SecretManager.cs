@@ -34,6 +34,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
     public int AttemptsLeft { get; private set; }
     public bool Exists => File.Exists(path);
     public bool CanResumeVault => ScreenLocked && session != null;
+    public bool CanResumeWithHello => CanResumeVault && screenPin?.Hello == true && AttemptsLeft > 0 && HelloEnabled;
     public bool IsOpen => session != null && !ScreenLocked;
     public string ReadValue(Guid id, SecretField field = SecretField.Value) => Session.Value(id, field);
     public bool HasValue(Guid id, SecretField field) => Session.HasValue(id, field);

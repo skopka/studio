@@ -164,6 +164,33 @@ internal sealed partial class StudioWindow
             Labeled(Ui.Text("Проект"), project), nameField, formatField, keyField, explanation } };
         if (current != null)
         {
+            var fileId = current.Id.ToString();
+            var idBox = new TextBox { Text = fileId, IsReadOnly = true };
+            var copy = SecretIcon(CopyPath, Ui.Text("Копировать ID файла"));
+            InputTools(idBox, copy);
+            var idField = Labeled(Ui.Text("ID файла для API"), idBox);
+            var notice = Label("", 13);
+            notice.IsVisible = false;
+            copy.Click += async (_, _) =>
+            {
+                if (pendingSystemLock || !idField.IsVisible) return;
+                try
+                {
+                    await CopyText(fileId);
+                    SetMessage(notice, Ui.Text("Значение скопировано."));
+                }
+                catch (Exception) { SetMessage(notice, Ui.Text("Системный буфер обмена недоступен."), error: true); }
+                notice.IsVisible = idField.IsVisible;
+            };
+            // Moving to a different project creates a new attachment on save.
+            project.SelectionChanged += (_, _) =>
+            {
+                idField.IsVisible = (project.SelectedItem as StudioProject)?.Id == current.Project;
+                notice.IsVisible = false;
+            };
+            fields.Children.Add(idField);
+            fields.Children.Add(notice);
+
             var remove = new Button { Content = Ui.Text("Удалить из проекта") };
             remove.Classes.Add("danger");
             var error = ErrorLabel("");
