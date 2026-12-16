@@ -1,7 +1,7 @@
 namespace Skopka.Studio;
 
 internal sealed record RecentConfiguration(Guid Space, string Path);
-internal sealed record FileAttachment(Guid Id, Guid Project, string Path, string? Syntax, bool? Sops = null);
+internal sealed record FileAttachment(Guid Id, Guid Project, string Path, string? Syntax, bool? Sops = null, string? DisplayName = null);
 
 internal sealed partial class ProjectStore
 {
@@ -19,7 +19,7 @@ internal sealed partial class ProjectStore
         var attachments = projects.SelectMany(p => p.Files.Select(file =>
         {
             previous.TryGetValue(file, out var saved);
-            return saved?.Project == p.Id ? saved : new FileAttachment(Guid.NewGuid(), p.Id, file, saved?.Syntax);
+            return saved?.Project == p.Id ? saved : new FileAttachment(Guid.NewGuid(), p.Id, file, saved?.Syntax, DisplayName: saved?.DisplayName);
         })).ToArray();
         var spaces = projects.Select(p => p.Id).Append(Guid.Empty).ToHashSet();
         return catalog with { Projects = projects, Attachments = attachments, Files = catalog.Files.Distinct(Paths).ToArray(),
@@ -56,6 +56,7 @@ internal sealed partial class SecretManager
 {
     internal PublicProject? FileOwner(string file) => store.Owner(file);
     internal FileAttachment? Attachment(string file) => store.Attachment(file);
+    internal string FileLabel(string file) => Attachment(file)?.DisplayName ?? Path.GetFileName(file);
     internal string[] RecentFiles => store.RecentFiles;
     internal void RememberConfiguration(string file) => store.Write(store.WithRecent(store.Catalog, file));
     internal (PublicProject Project, string File)[] ProjectFiles => store.Catalog.Projects
@@ -86,7 +87,7 @@ internal sealed partial class SecretManager
             a.Id == link.Id ? a with { Sops = enabled } : a).ToArray() });
     }
 
-    internal void ConfigureFile(string file, Guid project, string? syntax, Guid key, bool? sops = null)
+    internal void ConfigureFile(string file, Guid project, string? syntax, Guid key, bool? sops = null, string? displayName = null)
     {
         file = Path.GetFullPath(file);
         var before = store.Catalog;
@@ -99,7 +100,8 @@ internal sealed partial class SecretManager
             throw new InvalidOperationException(Ui.Text("Ключ должен принадлежать этому проекту."));
         var sameOwner = previous != null && previous.Project == project;
         var link = new FileAttachment(sameOwner ? previous!.Id : Guid.NewGuid(), project, file, syntax,
-            sops ?? (key != Guid.Empty ? true : sameOwner ? previous!.Sops : null));
+            sops ?? (key != Guid.Empty ? true : sameOwner ? previous!.Sops : null),
+            displayName == null ? previous?.DisplayName : string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim());
         var projects = before.Projects.Select(p => p with { Files = p.Files.Where(f => !ProjectStore.Paths.Equals(f, file))
             .Concat(p.Id == project ? [file] : Array.Empty<string>()).ToArray() }).ToArray();
         var next = before with

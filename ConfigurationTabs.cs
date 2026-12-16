@@ -130,8 +130,9 @@ internal sealed partial class StudioWindow
         public byte[] Fingerprint = [];
         public string? RecoveryOriginal;
         public bool ReplacingSecret;
-        public bool ByPath, Tree, Sops, RulesChanged, Unicode, Placeholder, FirstOpen, RequestUnlock;
-        public int Layout, Caret;
+        public bool ByPath, Tree, Sops, RulesChanged, Placeholder, FirstOpen, RequestUnlock;
+        public int Caret;
+        public byte[]? FormattedCiphertext;
         public Guid KeyId;
         public HashSet<string> OpenPaths = [];
         public bool Dirty => Restored || Text != Baseline || RulesChanged;
@@ -184,6 +185,7 @@ internal sealed partial class StudioWindow
         tab.Fingerprint = SHA256.HashData(bytes);
         tab.RecoveryOriginal = null;
         tab.ReplacingSecret = false;
+        tab.FormattedCiphertext = null;
         tab.Text = tab.Baseline = text;
     }
 
@@ -407,21 +409,19 @@ internal sealed partial class StudioWindow
             strip.Children.Add(item);
             void Caption()
             {
-                var label = tab.Protected ? Ui.Text("Зашифрованный черновик") : (tab.Dirty ? "• " : "") + tab.Title;
+                var title = tab.File == null || tab.Protected ? tab.Title : manager.FileLabel(tab.File);
+                var label = tab.Protected ? Ui.Text("Зашифрованный черновик") : (tab.Dirty ? "• " : "") + title;
                 if (text.Text == label && Equals(ToolTip.GetTip(select), tab.File ?? tab.Title)) return;
                 text.Text = label;
                 ToolTip.SetTip(select, tab.File ?? tab.Title);
-                AutomationProperties.SetName(select, tab.Title);
-                var hint = Ui.Text("Закрыть вкладку") + " · " + tab.Title;
+                AutomationProperties.SetName(select, title);
+                var hint = Ui.Text("Закрыть вкладку") + " · " + title;
                 ToolTip.SetTip(close, hint);
                 AutomationProperties.SetName(close, hint);
             }
             Caption();
-            if (tab == current)
-            {
-                update = Caption;
-                Dispatcher.UIThread.Post(() => item.BringIntoView(), DispatcherPriority.Loaded);
-            }
+            update += Caption;
+            if (tab == current) Dispatcher.UIThread.Post(() => item.BringIntoView(), DispatcherPriority.Loaded);
             select.Click += async (_, _) => { if (tab != activeTab) await RunNavigation(() => ActivateTab(tab)); };
             close.Click += async (_, _) => await RunNavigation(() => CloseTab(tab));
             item.AddHandler(PointerPressedEvent, async (_, e) =>

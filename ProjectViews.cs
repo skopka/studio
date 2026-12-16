@@ -444,7 +444,7 @@ internal sealed partial class StudioWindow
             Label(Ui.Text("Описание, название и пути проекта хранятся без шифрования."), 13) } };
         var paths = manager.AllFiles.Where(f => manager.FileOwner(f) is not { } owner || owner.Id == project.Id).Select(path => new CheckBox
         {
-            Content = Label(path), Tag = path, IsChecked = project.Files.Contains(path)
+            Content = Label(manager.Attachment(path)?.DisplayName is { } title ? $"{title} · {path}" : path), Tag = path, IsChecked = project.Files.Contains(path)
         }).ToArray();
         void Membership(string title, CheckBox[] options)
         {

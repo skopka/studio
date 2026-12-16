@@ -12,7 +12,15 @@ internal sealed partial class StudioWindow
 
     private int idleMinutes = 15;
     private long lastActivity;
-    private static readonly int[] IdleChoices = [0, 5, 15, 30];
+    private static readonly int[] IdleChoices = [0, 5, 15, 30, 60, 240];
+
+    internal static string IdleLabel(int minutes) => minutes switch
+    {
+        0 => Ui.Text("Выкл."),
+        60 => Ui.Text("1 час"),
+        240 => Ui.Text("4 часа"),
+        _ => string.Format(Ui.Text("{0} мин"), minutes)
+    };
 
     private void WatchIdleTime()
     {
@@ -39,11 +47,11 @@ internal sealed partial class StudioWindow
 
     private Control IdleSetting()
     {
-        var button = new Button { Content = idleMinutes == 0 ? Ui.Text("Выкл.") : string.Format(Ui.Text("{0} мин"), idleMinutes) };
+        var button = new Button { Content = IdleLabel(idleMinutes) };
         var menu = new MenuFlyout();
         foreach (var minutes in IdleChoices)
         {
-            var option = new MenuItem { Header = minutes == 0 ? Ui.Text("Выкл.") : string.Format(Ui.Text("{0} мин"), minutes) };
+            var option = new MenuItem { Header = IdleLabel(minutes) };
             option.Click += (_, _) =>
             {
                 idleMinutes = minutes;
@@ -125,10 +133,12 @@ internal sealed partial class StudioWindow
     private Button CancelSettings() => Action(Ui.Text("Отмена"), () => { Settings(); return Task.CompletedTask; });
     private static TextBox PinInput() => new() { PasswordChar = '●', MaxLength = 6, IsUndoEnabled = false };
 
-    private async Task UnlockWithPin()
+    private Task UnlockWithPin() => UnlockWithPin(null);
+
+    private async Task UnlockWithPin(string? dialogTitle)
     {
         var pin = PinInput();
-        var dialog = PinWindow(section == settingsNav ? Ui.Text("Перенос хранилища") : SectionTitle());
+        var dialog = PinWindow(dialogTitle ?? (section == settingsNav ? Ui.Text("Перенос хранилища") : SectionTitle()));
         var prompt = Ui.Text("Введите PIN для разблокировки");
         Avalonia.Automation.AutomationProperties.SetName(pin, prompt);
         var heading = Label(prompt, 18);
@@ -202,7 +212,7 @@ internal sealed partial class StudioWindow
         try { await dialog.ShowDialog<bool>(this); }
         finally { pin.Text = ""; pinDialog = null; }
         if (pendingSystemLock) return;
-        if (alternative == master) { await OpenContainer(); return; }
+        if (alternative == master) { await OpenContainer(dialogTitle); return; }
         if (alternative == hello)
         {
             var verified = await manager.ResumeWithHello(TryGetPlatformHandle()?.Handle ?? 0);

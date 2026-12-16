@@ -58,6 +58,17 @@ internal sealed class ConfigurationLines : Grid
 
     private readonly Dictionary<int, SourceFold> foldable = [];
     private readonly HashSet<int> collapsed = [];
+    private readonly List<int> visualStarts = [];
+
+    private bool CanFold(int line)
+    {
+        if (!foldable.TryGetValue(line, out var range)) return false;
+        if (!range.Scalar || collapsed.Contains(line)) return true;
+        if (input.TextWrapping == TextWrapping.NoWrap) return false;
+        int i = visualStarts.BinarySearch(range.Start);
+        int next = i < 0 ? ~i : i + 1;
+        return next < visualStarts.Count && visualStarts[next] < range.End;
+    }
     private readonly List<int> lineNumbers = [];
     private string source;
     private List<int> originalStarts;
@@ -67,7 +78,7 @@ internal sealed class ConfigurationLines : Grid
         var retained = collapsed.Select(line => foldable[line]).ToArray();
         foldable.Clear();
         if (document != null)
-            foreach (var range in document.FoldRanges()) foldable.Add(range.Line, range);
+            foreach (var range in document.FoldRanges(input.TextWrapping != TextWrapping.NoWrap)) foldable.Add(range.Line, range);
         foreach (var old in retained)
             if (foldable.GetValueOrDefault(old.Line) != old) collapsed.Remove(old.Line);
         if (collapsed.Count != retained.Length) RenderFolds();
@@ -96,7 +107,7 @@ internal sealed class ConfigurationLines : Grid
             int start = f.Start + shift;
             int i = originalStarts.BinarySearch(start);
             int line = i < 0 ? ~i - 1 : i;
-            if (foldable.TryAdd(line, new SourceFold(line, start, f.End + shift))) collapsed.Add(line);
+            if (foldable.TryAdd(line, new SourceFold(line, start, f.End + shift, f.Scalar))) collapsed.Add(line);
         }
         RenderFolds();
     }
@@ -115,13 +126,18 @@ internal sealed class ConfigurationLines : Grid
 
     internal void Reveal(int offset)
     {
-        if (collapsed.RemoveWhere(line => foldable[line].Start <= offset && offset < foldable[line].End) > 0)
+        if (collapsed.RemoveWhere(line =>
+        {
+            var range = foldable[line];
+            return range.Start <= offset + (range.Scalar ? 1 : 0) && offset < range.End;
+        }) > 0)
             RenderFolds();
     }
 
     internal void ToggleFold(int line)
     {
-        if (!foldable.TryGetValue(line, out var f)) return;
+        if (!CanFold(line)) return;
+        var f = foldable[line];
         if (!collapsed.Remove(line))
         {
             if (input.CaretIndex > f.Start && input.CaretIndex < f.End)
@@ -139,7 +155,7 @@ internal sealed class ConfigurationLines : Grid
         if (i < 0) i = ~i - 1;
         if (i < 0 || p.Y - lastTop - offsets[i] > 17) return null;
         int line = lineNumbers[i];
-        return foldable.ContainsKey(line) ? line : null;
+        return CanFold(line) ? line : null;
     }
 
     private readonly Numbers numbers;
@@ -242,10 +258,12 @@ internal sealed class ConfigurationLines : Grid
             offsets.Clear();
             starts.Clear();
             lineNumbers.Clear();
+            visualStarts.Clear();
             double y = 0;
             bool start = true;
             foreach (var line in layout.TextLines)
             {
+                visualStarts.Add(line.FirstTextSourceIndex);
                 if (start)
                 {
                     offsets.Add(y);
@@ -275,7 +293,7 @@ internal sealed class ConfigurationLines : Grid
             double top = offsets[index] + lastTop;
             if (top >= Bounds.Height) break;
             int line = lineNumbers[index];
-            if (foldable.ContainsKey(line))
+            if (CanFold(line))
             {
                 var pen = new Pen(collapsed.Contains(line) ? accent : brush, 1.6);
                 double x = Bounds.Width - 10, y = top + 8;

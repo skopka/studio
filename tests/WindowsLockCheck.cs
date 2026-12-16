@@ -33,6 +33,13 @@ public sealed class WindowsLockCheck : Application
         {
             try
             {
+#if WINDOWS
+                if (desktop.Args?.Contains("--windows-powershell") == true)
+                {
+                    await PowerShellTests.Check(desktop, window, manager);
+                    return;
+                }
+#endif
                 if (desktop.Args?.Contains("--windows-updates") == true)
                 {
                     await UpdateWindowTests.Check(desktop, directory.FullName);
@@ -501,9 +508,19 @@ public sealed class WindowsLockCheck : Application
                 }
                 async Task ChooseType(string name)
                 {
-                    await Task.Delay(150);
                     var picker = Nav("Тип поля");
-                    var pos = NodePoint(picker, picker.Bounds.Width / 2, picker.Bounds.Height / 2);
+                    for (int i = 0; i < 80 && (!picker.IsEffectivelyVisible || !picker.IsEffectivelyEnabled ||
+                        !Field<TextBox>("Значение JSON").IsFocused); i++) await Task.Delay(25);
+                    if (!picker.IsEffectivelyVisible || !picker.IsEffectivelyEnabled)
+                        throw new Exception($"Type picker unavailable before click: {name}, {Field<TextBox>("Значение JSON").IsReadOnly}");
+                    await Task.Delay(150);
+                    // Hit-test the actual control. Dispatch move/down/up together so an unrelated
+                    // desktop cursor update cannot clear the simulated hover between messages.
+                    var center = new Point(picker.Bounds.Width / 2, picker.Bounds.Height / 2);
+                    var hit = window.InputHitTest(picker.TranslatePoint(center, window)!.Value) as Visual;
+                    if (hit != picker && hit?.FindAncestorOfType<Button>() != picker)
+                        throw new Exception($"Picker not hit: {name}, {hit}, {picker.TranslatePoint(default, window)}");
+                    var pos = NodePoint(picker, center.X, center.Y);
                     SendMessageW(nodeHandle, 0x0200, 0, pos);
                     SendMessageW(nodeHandle, 0x0201, 1, pos);
                     SendMessageW(nodeHandle, 0x0202, 0, pos);
@@ -585,19 +602,30 @@ public sealed class WindowsLockCheck : Application
                 const string example = """{title: '\u0417\u0430\u043F\u0438\u0441\u044C', services: [{name:'studio',port:8080}, {name:'worker',port:9000}], debug:true}""";
                 source.Text = example;
                 await Task.Delay(350);
-                var jsonLayout = Field<ComboBox>("Вид JSON");
-                var unicode = window.GetVisualDescendants().OfType<CheckBox>().Single(b => b.Content is TextBlock { Text: "Раскрывать Unicode-экранирование" });
-                unicode.IsChecked = true; await Task.Delay(300);
-                jsonLayout.SelectedIndex = 2; await Task.Delay(350);
+                async Task TextAction(string name)
+                {
+                    var button = Nav("Действия с текстом");
+                    if (!button.IsEnabled || !button.IsVisible) throw new Exception("Unavailable actions: " + name);
+                    var item = ((MenuFlyout)button.Flyout!).Items.OfType<MenuItem>().Single(i => Equals(i.Header, name) && i.IsVisible);
+                    item.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                    await Task.Delay(350);
+                }
+                await TextAction("Декодировать Unicode");
+                await TextAction("Форматировать");
                 if (!source.Text.Contains("Запись") || !source.Text.Contains('\n') || !Nav("Копировать JSON").IsEnabled)
                     throw new Exception("Unicode or formatted view");
                 Preview("formatted");
-                jsonLayout.SelectedIndex = 1; await Task.Delay(300);
+                await TextAction("Сжать");
                 if (source.Text.Contains('\n') || !source.Text.Contains("Запись")) throw new Exception("Compact view");
-                unicode.IsChecked = false; await Task.Delay(300);
-                jsonLayout.SelectedIndex = 0; await Task.Delay(300);
-                if (source.Text != example) throw new Exception("Lost original source");
+                source.Text = "services:\n  - id: 1\n"; await Task.Delay(350);
+                await TextAction("Сжать");
+                if (!source.Text.StartsWith('{') || !Equals(Field<ComboBox>("Формат текста").SelectedItem, "YAML"))
+                    throw new Exception("Auto YAML changed format on compaction");
+                await TextAction("Форматировать");
+                if (!source.Text.Contains("- id: 1")) throw new Exception("YAML format");
+                Field<ComboBox>("Формат текста").SelectedIndex = 0;
                 source.Text = "{\n a: ]}"; await Task.Delay(350);
+                if (Nav("Действия с текстом").IsEnabled) throw new Exception("Actions on broken input");
                 var gutter = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();
                 var jump = gutter.Marker;
                 if (jump.Content is not PathIcon { Foreground: ISolidColorBrush markerInk } ||
@@ -628,6 +656,11 @@ public sealed class WindowsLockCheck : Application
                 if (!Named("Сохранить").IsEffectivelyVisible || Named("Сохранить как…").IsEffectivelyVisible)
                     throw new Exception("Untitled document actions");
                 Field<ComboBox>("Конвертация").SelectedItem = ".env"; await Idle();
+                await TextAction("Форматировать");
+                if (!source.Text.Contains("port = 5432") ||
+                    ((MenuFlyout)Nav("Действия с текстом").Flyout!).Items.OfType<MenuItem>().Count(i => i.IsVisible) != 1)
+                    throw new Exception("INI text actions");
+                Console.WriteLine("PASS: text action menu, JSON5, automatic YAML, syntax errors, INI");
                 Preview("ini");
                 Click("Преобразовать"); await Idle(); Click("Да"); await Task.Delay(450);
                 if (!source.Text.Contains("database__host=localhost") || !Equals(Field<ComboBox>("Формат текста").SelectedItem, ".env"))
@@ -742,23 +775,39 @@ public sealed class WindowsLockCheck : Application
                 Console.WriteLine("PASS: Alt+Left/Right, immediate Ctrl+S and Ctrl+Shift+S");
                 Click("Прикрепить к проекту…"); await Idle();
                 Field<ComboBox>("Проект").SelectedIndex = 1; await Idle();
+                Field<TextBox>("Название в проекте").Text = "Project alias";
                 Preview("attach");
                 Click("Сохранить"); await Task.Delay(350);
                 if (manager.FileOwner(savedConfig)?.Name != "Work" || manager.Attachment(savedConfig)?.Syntax != "JSON")
                     throw new Exception("Attachment lost");
                 Click("Открыть…"); await Idle(); Click("Файл проекта…"); await Idle();
                 var searchFiles = Field<TextBox>("Поиск файлов проекта");
-                searchFiles.Text = "untitled"; await Idle();
+                searchFiles.Text = "alias"; await Idle();
+                Field<Button>("Настройки файла · Project alias").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Idle();
+                if (Field<TextBox>("Название в проекте").Text != "Project alias") throw new Exception("File alias not editable");
+                Field<TextBox>("Название в проекте").Text = "New alias";
+                Click("Сохранить"); await Idle();
+                if (Field<TextBox>("Поиск файлов проекта").Text != "alias" || manager.FileLabel(savedConfig) != "New alias")
+                    throw new Exception("Project file settings did not refresh");
                 if (!Active().GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Открыть файл…") && b.IsEffectivelyVisible))
                     throw new Exception("Missing system picker");
                 Preview("project-files");
                 Field<Button>(savedConfig).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 await Idle();
-                if (Active() != window || !Nav("untitled.json").IsEffectivelyVisible) throw new Exception("Project file search");
+                if (Active() != window || !Nav("New alias").IsEffectivelyVisible) throw new Exception("Project file search");
                 Click("Настройки файла…"); await Idle();
-                Field<ComboBox>("Проект").SelectedIndex = 0; await Idle();
-                Click("Сохранить"); await Task.Delay(350);
-                if (manager.FileOwner(savedConfig) != null) throw new Exception("File detach");
+                Click("Удалить из проекта"); await Idle();
+                desktop.Windows.Last(w => w.IsVisible).GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Отмена"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Idle();
+                if (manager.FileOwner(savedConfig) == null) throw new Exception("Cancelled file detach");
+                Click("Удалить из проекта"); await Idle();
+                desktop.Windows.Last(w => w.IsVisible).GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Удалить из проекта"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(350);
+                if (manager.FileOwner(savedConfig) != null || manager.FileLabel(savedConfig) != "untitled.json" ||
+                    File.ReadAllText(savedConfig) != Field<TextBox>("JSON").Text) throw new Exception("File detach");
                 Console.WriteLine("PASS: file settings, project search, detach");
                 Field<ComboBox>("Конвертация").SelectedItem = "YAML"; await Idle();
                 Click("Преобразовать"); await Idle(); Click("Да"); await Task.Delay(450);
@@ -880,6 +929,51 @@ public sealed class WindowsLockCheck : Application
                 Field<Button>(previewPath).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 await Task.Delay(500);
                 if (!Field<TreeView>("Дерево ключей").IsEffectivelyVisible || !Named("Сохранить как…").IsEffectivelyVisible || !Named("Сохранить").IsEffectivelyVisible) throw new Exception("No file-first tree");
+                var fileTree = Field<CheckBox>("Дерево");
+                fileTree.IsChecked = false;
+                await Idle();
+                var initialCiphertext = File.ReadAllText(previewPath);
+                await TextAction("Сжать");
+                var cipherBox = Field<TextBox>("JSON");
+                if (!cipherBox.Text!.StartsWith('{') || cipherBox.Text.Contains("before") ||
+                    !cipherBox.Text.Contains("ENC[") || File.ReadAllText(previewPath) != initialCiphertext)
+                    throw new Exception("SOPS compact without key");
+                await TextAction("Форматировать");
+                Click("Сохранить"); await Task.Delay(450);
+                if (File.ReadAllText(previewPath) != cipherBox.Text || initialCiphertext == cipherBox.Text)
+                    throw new Exception("SOPS save without key after presentation-only changes");
+                var safeText = cipherBox.Text;
+                cipherBox.Text = safeText.Replace("demo", "modified");
+                await Task.Delay(350);
+                await TextAction("Сжать");
+                Click("Сохранить"); await Task.Delay(250);
+                if (File.ReadAllText(previewPath) != safeText || !cipherBox.Text.Contains("modified"))
+                    throw new Exception("Manual SOPS edit bypassed verification");
+                cipherBox.Text = safeText;
+                await Task.Delay(350);
+                fileTree.IsChecked = true;
+                await Idle();
+                Console.WriteLine("PASS: format and save SOPS without key, require key for source edits");
+                Field<CheckBox>("Поиск по пути").IsChecked = true;
+                Field<TextBox>("Поиск").Text = "database"; await Idle();
+                manager.Lock();
+                Navigate("Раскрыть · password"); await Idle();
+                bool MissingKey() => window.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.IsEffectivelyVisible && label.Classes.Contains("error") && label.Text?.StartsWith("Не выбран ключ расшифровки.") == true);
+                if (Active() == window || MissingKey()) throw new Exception("Unlock must precede missing-key feedback");
+                Active().GetVisualDescendants().OfType<TextBox>().Single().Text = "disposable test password";
+                Click("Открыть"); await Task.Delay(500);
+                if (!MissingKey()) throw new Exception("Missing inline decryption key error");
+                Preview("sops-no-key");
+                Field<TextBox>("Поиск").Text = "database.password"; await Idle();
+                foreach (var action in new[] { "Раскрыть", "Копировать значение", "Изменить значение" })
+                {
+                    Navigate(action); await Idle();
+                    if (!MissingKey() || !Field<TextBox>("Значение JSON").IsReadOnly)
+                        throw new Exception("Missing key must not initiate recovery: " + action);
+                }
+                Field<TextBox>("Поиск").Text = ""; await Idle();
+                Console.WriteLine("PASS: unlock first, inline missing key on reveal, copy and edit");
                 keyPath = Path.Combine(directory.FullName, "demo.age");
                 SecretGenerator.WriteKey(keyPath, demo.Private, true);
                 async Task ImportDemo()
@@ -951,6 +1045,15 @@ public sealed class WindowsLockCheck : Application
                 if (!Nav("Изменить значение · username").IsEffectivelyVisible || Field<TextBox>("Значение JSON").Text != "before")
                     throw new Exception("Inline edit left the group");
                 Preview("group-edit");
+                var secretEditor = Field<TextBox>("Значение JSON");
+                Navigate("Раскрыть"); await Idle();
+                if (secretEditor.PasswordChar == '\0') throw new Exception("Expected masked edit");
+                Navigate("Развернуть поле"); await Idle();
+                if (secretEditor.PasswordChar == '\0' || secretEditor.IsReadOnly || !secretEditor.IsFocused)
+                    throw new Exception("Expansion revealed or committed a masked SOPS value");
+                Navigate("Свернуть поле"); await Idle();
+                if (secretEditor.PasswordChar == '\0' || secretEditor.Text != "before")
+                    throw new Exception("Collapse changed masked SOPS value");
                 Field<TextBox>("Значение JSON").Text = "during";
                 await Task.Delay(150);
                 var usernamePoint = NodePoint(Nav("Изменить значение · username"), 17, 17);
@@ -1045,11 +1148,17 @@ public sealed class WindowsLockCheck : Application
                 if (!Named("Разблокировать").Classes.Contains("danger")) throw new Exception("Unlock style");
                 Field<CheckBox>("Поиск по пути").IsChecked = true;
                 Field<TextBox>("Поиск").Text = "database"; await Idle();
+                Navigate("Копировать значение · password"); await Idle();
+                if (Active() == window) throw new Exception("Missing unlock on group copy");
+                Click("Отмена"); await Idle();
                 if (!Nav("Раскрыть · password").IsEffectivelyEnabled) throw new Exception("Locked eye disabled");
                 Navigate("Раскрыть · password"); await Idle();
                 if (Active() == window) throw new Exception("Missing unlock on group reveal");
                 Click("Отмена"); await Idle();
                 Field<TextBox>("Поиск").Text = "database.password"; await Idle();
+                Navigate("Копировать значение"); await Idle();
+                if (Active() == window) throw new Exception("Missing unlock on scalar copy");
+                Click("Отмена"); await Idle();
                 if (!Nav("Изменить значение").IsEffectivelyEnabled) throw new Exception("Locked pencil disabled");
                 Navigate("Изменить значение"); await Idle();
                 if (Active() == window) throw new Exception("Missing unlock on pencil");
@@ -2024,7 +2133,9 @@ public sealed class WindowsLockCheck : Application
                 window.Width = 1500; await Task.Delay(150);
                 var lockedCard = window.GetVisualDescendants().OfType<TextBlock>()
                     .Single(t => t.Text == "Секреты заблокированы").GetVisualAncestors().OfType<Border>().First();
-                if (Math.Abs(lockedCard.Bounds.Width - 840) > 1) throw new Exception("Locked container width");
+                for (int i = 0; i < 80 && Math.Abs(lockedCard.Bounds.Width - 840) > 1; i++) await Task.Delay(25);
+                if (Math.Abs(lockedCard.Bounds.Width - 840) > 1)
+                    throw new Exception($"Locked container width {lockedCard.Bounds.Width} at {window.Bounds.Width}");
                 Preview("locked-container");
                 window.Width = 1100; await Task.Delay(120);
                 Click("Сбросить"); await Idle(); Click("Отмена"); await Idle();

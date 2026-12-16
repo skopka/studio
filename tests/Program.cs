@@ -173,7 +173,7 @@ if (args is ["--isolated-x11"] && OperatingSystem.IsLinux() &&
     return;
 }
 
-if (args.Contains("--windows-lock") || args.Contains("--windows-folders") || args.Contains("--windows-updates"))
+if (args.Contains("--windows-powershell") || args.Contains("--windows-lock") || args.Contains("--windows-folders") || args.Contains("--windows-updates"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
     Console.WriteLine("Windows Hello: " + (await WindowsHello.UnavailableReason() ?? "available"));
@@ -193,6 +193,23 @@ if (Ui.ItemCount(1) != "1 item" || Ui.ItemCount(2) != "2 items") throw new Excep
 Ui.English = false;
 
 var typed = new Configuration("""{"environment":"sandbox","enabled":true,"count":23}""");
+const string literalKey = "stacks/shared/kubernetes/kubeconfig.test.local";
+foreach (var document in new[] {
+    new Configuration("""{"stacks/shared/kubernetes/kubeconfig.test.local":"literal","stacks/shared/kubernetes/kubeconfig":{"test":{"local":"nested"}}}"""),
+    new Configuration("stacks/shared/kubernetes/kubeconfig.test.local: literal\nstacks/shared/kubernetes/kubeconfig:\n  test:\n    local: nested", syntax: "YAML") })
+{
+    if (document.EditorValue(document.SearchPath(literalKey).Single()) != "literal" ||
+        document.EditorValue(document.SearchPath("$." + literalKey).Single()) != "nested" ||
+        document.EditorValue(document.SearchPath("$[\"" + literalKey + "\"]").Single()) != "literal")
+        throw new Exception("Ambiguous literal search changed canonical path handling");
+}
+var nestedKeys = new Configuration("""{"a":{"stacks/shared/kubernetes/kubeconfig.test.local":1},"b":{"stacks/shared/kubernetes/kubeconfig.test.local":2},"stacks":{"shared":{"kubernetes":{"example.test":3}}}}""");
+if (nestedKeys.SearchPath(literalKey).Length != 2 || nestedKeys.SearchPath("partial").Length != 0 ||
+    nestedKeys.EditorValue(nestedKeys.SearchPath("b." + literalKey).Single()) != "2" ||
+    nestedKeys.EditorValue(nestedKeys.SearchPath("stacks/shared/kubernetes/example.test").Single()) != "3")
+    throw new Exception("Mixed path search");
+Console.WriteLine("PASS: literal dotted and slash keys in JSON/YAML, nested paths and canonical disambiguation");
+
 var envField = typed.Root.Route("environment")!.Last();
 if (typed.EditorValue(envField) != "sandbox" || typed.EncodeField(envField, "sandbox1") != "\"sandbox1\"" ||
     JsonSerializer.Deserialize<string>(typed.EncodeField(envField, "a\"b\\x")) != "a\"b\\x")
@@ -241,6 +258,25 @@ foreach (var mode in Enum.GetValues<JsonLayout>())
 }
 Console.WriteLine("PASS: JSON/JSON5 display, escaped literals and surrogate pairs");
 Console.WriteLine("PASS: JSON5 syntax, source position, leading and trailing comments, object and array paths");
+
+{
+    var ini = new Configuration("[server]\r\nurl=  'a=b;c' ; comment\r\nport  =42\r\n");
+    var env = new Configuration("export NOTE  = \"a=b\nK = x\" # comment\nEMPTY= # blank\nU=\\u0417", syntax: ".env");
+    if (ini.Transform(SourceAction.Format) != "[server]\r\nurl = 'a=b;c' ; comment\r\nport = 42\r\n" ||
+        env.Transform(SourceAction.Format) != "export NOTE=\"a=b\nK = x\" # comment\nEMPTY= # blank\nU=\\u0417" ||
+        env.Supports(SourceAction.DecodeUnicode) || ini.Supports(SourceAction.Compact))
+        throw new Exception("Assignment formatting");
+    var yaml = new Configuration("# intro\nx:   [true, \"1\", 1] # end\ny: \"\\u0417\"\nz: '\\u0417'\nblock: |\n  line 1\n  line 2\n", syntax: "YAML");
+    var pretty = yaml.Transform(SourceAction.Format);
+    if (!pretty.Contains("- true") || !pretty.Contains("\"\\u0417\"") || !pretty.Contains("# end"))
+        throw new Exception("Formatted YAML");
+    var flow = new Configuration(pretty, syntax: "YAML").Transform(SourceAction.Compact);
+    var unicodeYaml = new Configuration(flow, syntax: "YAML").Transform(SourceAction.DecodeUnicode);
+    if (!unicodeYaml.Contains("[true, \"1\", 1 # end") || !unicodeYaml.Contains("\"З\"") ||
+        !unicodeYaml.Contains("'\\u0417'") || !unicodeYaml.Contains("intro") || !unicodeYaml.Contains("end"))
+        throw new Exception("Compact YAML and escapes");
+    Console.WriteLine("PASS: assignment formatting, YAML comments, flow, block, literal escapes and types");
+}
 
 // Requires sops and age-keygen on PATH. Only disposable test data is used.
 {
@@ -833,6 +869,34 @@ try
         if (expectedPlain.Replace("before", "restored") != repairedPlain) throw new Exception("Recovery changed siblings");
         Console.WriteLine("PASS: recovery without clean copy " + broken.Format);
     }
+    async Task TestCiphertextActions(Configuration original, string path)
+    {
+        var current = original;
+        foreach (var action in new[] { SourceAction.Compact, SourceAction.Format, SourceAction.DecodeUnicode })
+        {
+            if (!current.Supports(action)) continue;
+            current = new Configuration(current.Transform(action), syntax: original.Format);
+            var secretField = current.Root.Route(path)!.Last();
+            if (!current.Sealed || current.Text.Contains("before") || !current.Encrypted(secretField) ||
+                !current.Text.Contains(original.Raw(original.Root.Route(path)!.Last()).Trim('"', '\'')) ||
+                await manager.ReadConfiguration(current, transferKey.Id, secretField) != "\"before\"")
+                throw new Exception("SOPS formatting " + current.Format + " " + action);
+            await manager.ReadConfiguration(current, transferKey.Id);
+        }
+        Console.WriteLine("PASS: ciphertext-only formatting and SOPS MAC verification " + original.Format);
+    }
+    var commented = new Configuration(await manager.ProtectConfiguration(new Configuration(
+        "# top-note\ndb:\n  token: test # inline-note\n  # next-note\n  user: name\n"), transferKey.Id, []));
+    var expectedComments = await manager.ReadConfiguration(commented, transferKey.Id);
+    foreach (var action in new[] { SourceAction.Format, SourceAction.Compact, SourceAction.Format })
+    {
+        commented = new Configuration(commented.Transform(action), syntax: "YAML");
+        var clear = await manager.ReadConfiguration(commented, transferKey.Id);
+        if (clear != expectedComments || !new[] { "top-note", "inline-note", "next-note" }.All(note =>
+                !commented.Text.Contains(note) && clear.Contains(note)) || clear.Contains("ENC["))
+            throw new Exception("Encrypted YAML comment lost after " + action);
+    }
+    Console.WriteLine("PASS: SOPS encrypted standalone and inline YAML comments decrypt after formatting");
     foreach (var sampleConfig in new[] { "{\"db\":{\"host\":\"local\",\"password\":\"before\"},\"items\":[1,2]}",
         "db:\n  host: local\n  password: before\nitems: [1, 2]\n" })
     {
@@ -840,6 +904,7 @@ try
         var encryptedConfig = new Configuration(await manager.ProtectConfiguration(config, transferKey.Id, ["$.db.host"]));
         var hostField = encryptedConfig.Root.Route("db.host")!.Last();
         var pwField = encryptedConfig.Root.Route("db.password")!.Last();
+        await TestCiphertextActions(encryptedConfig, "db.password");
         await TestRecovery(encryptedConfig, "db.password");
         var twice = Damage(Damage(encryptedConfig, "db.password"), "items.0");
         try
@@ -901,6 +966,7 @@ try
         var text = await manager.ProtectConfiguration(config, transferKey.Id, ["$." + prefix + "host"]);
         var enc = new Configuration(text);
         var pw = enc.Root.Route(prefix + "password")!.Last();
+        await TestCiphertextActions(enc, prefix + "password");
         await TestRecovery(enc, prefix + "password");
         if (!enc.Sealed || enc.Format != config.Format || enc.Encrypted(enc.Root.Route(prefix + "host")!.Last()) ||
             !enc.Encrypted(pw) || await manager.ReadConfiguration(enc, transferKey.Id, pw) != "\"before\"")
@@ -1085,7 +1151,10 @@ try
     var fileScope = manager.SaveProject(new StudioProject(Guid.Empty, "Config scope"));
     try { manager.ConfigureFile(file, fileScope.Id, "YAML", selectedAgeKey); throw new Exception("Cross-project key accepted"); }
     catch (InvalidOperationException) { }
+    manager.ConfigureFile(file, shared.Id, "YAML", selectedAgeKey, displayName: "  Alias  ");
     manager.ConfigureFile(file, shared.Id, "YAML", selectedAgeKey);
+    if (new ProjectStore(vaultPath).Attachment(file)?.DisplayName != "Alias")
+        throw new Exception("File display name was not persisted");
     if (File.ReadAllText(catalogPath).Contains(selectedAgeKey.ToString())) throw new Exception("Public file key ID");
     manager.Lock();
     if (manager.ConfigurationKey(file) != Guid.Empty) throw new Exception("Locked file key");

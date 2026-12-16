@@ -119,6 +119,38 @@ internal sealed partial class Configuration
         }
     }
 
+    // A user query may be a literal key. Keep canonical routes used by edits and SOPS strict.
+    internal JsonItem[] SearchPath(string query)
+    {
+        query = query.Trim();
+        if (query.Length == 0) return [];
+        bool explicitPath = query == "$" || query.StartsWith("$.") || query.StartsWith("$[") || query.StartsWith('[');
+        if (!explicitPath && Root.Children.FirstOrDefault(c => c.Name == query) is { } exact) return [exact];
+        try
+        {
+            if (Root.Route(query) is { } route) return [route[^1]];
+        }
+        catch (Exception ex) when (ex is JsonIssue or FormatException) { }
+        if (explicitPath) return [];
+
+        // Match a literal suffix before trying dots or slashes as separators.
+        JsonItem? Follow(JsonItem parent, ReadOnlySpan<char> rest)
+        {
+            foreach (var child in parent.Children)
+                if (rest.SequenceEqual(child.Name)) return child;
+            foreach (var child in parent.Children)
+            {
+                int n = child.Name.Length;
+                if (n == 0 || n >= rest.Length || rest[n] is not ('.' or '/') ||
+                    !rest.StartsWith(child.Name, StringComparison.Ordinal)) continue;
+                if (Follow(child, rest[(n + 1)..]) is { } match) return match;
+            }
+            return null;
+        }
+        if (Follow(Root, query) is { } target) return [target];
+        return Paths.Keys.Where(item => item != Root && item.Name == query).ToArray();
+    }
+
     internal string Raw(JsonItem item) => Text[item.Start..item.End];
     internal NodeType FieldType(JsonItem item)
     {

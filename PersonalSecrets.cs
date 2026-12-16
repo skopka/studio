@@ -787,6 +787,14 @@ internal sealed partial class StudioWindow
             AutomationProperties.SetName(delete, Ui.Text("Удалить запись"));
             var exportEntry = SecretIcon(ExportIcon, Ui.Text("Экспорт записи"));
             exportEntry.Click += async (_, _) => await RunAction(() => ExportDialog(title));
+#if WINDOWS
+            if (title.Kind == SecretKind.Login)
+            {
+                var copyId = SecretIcon(CopyPath, Ui.Text("Копировать ID записи"));
+                copyId.Click += async (_, _) => await RunAction(() => CopyText(title.Id.ToString()));
+                tools.Children.Add(copyId);
+            }
+#endif
             tools.Children.Add(exportEntry);
             tools.Children.Add(editButton);
             tools.Children.Add(delete);

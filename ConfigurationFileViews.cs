@@ -34,15 +34,15 @@ internal sealed partial class StudioWindow
         Update();
     }
 
-    private enum FileSource { Recent, Disk, Project }
-    private sealed record FileSelection(FileSource Source, string? Path = null);
+    private enum FileSource { Recent, Disk, Project, Settings }
+    private sealed record FileSelection(FileSource Source, string? Path = null, string? Query = null);
 
-    private async Task<FileSelection?> ConfigurationFileDialog(bool projectSearch)
+    private async Task<FileSelection?> ConfigurationFileDialog(bool projectSearch, string? queryText = null)
     {
         var dialog = PinWindow(Ui.Text(projectSearch ? "Файл проекта" : "Открыть"));
         dialog.Width = 620;
         var list = new StackPanel { Spacing = 4 };
-        var search = new TextBox { Watermark = Ui.Text("Поиск по имени или пути"), IsVisible = projectSearch };
+        var search = new TextBox { Text = queryText, Watermark = Ui.Text("Поиск по имени или пути"), IsVisible = projectSearch };
         SearchAction(search);
         AutomationProperties.SetName(search, Ui.Text("Поиск файлов проекта"));
         var browse = new Button { Content = Ui.Text("Открыть файл…") };
@@ -56,15 +56,20 @@ internal sealed partial class StudioWindow
         var scope = Row(ColorDot(space?.Color ?? "#43B79B"), Label(space?.Name ?? Ui.Text("Все проекты"), 15));
         var rows = projectSearch ? manager.ProjectFiles.Select(p => (p.File, Owner: (PublicProject?)p.Project)).ToArray()
             : manager.RecentFiles.Select(file => (File: file, Owner: manager.FileOwner(file))).ToArray();
+        string? firstMatch = null;
         void Filter()
         {
+            firstMatch = null;
             list.Children.Clear();
             var query = search.Text?.Trim() ?? "";
             foreach (var (file, owner) in rows)
             {
+                var title = manager.FileLabel(file);
                 if (!file.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                    !title.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                     owner?.Name.Contains(query, StringComparison.OrdinalIgnoreCase) != true) continue;
-                var name = Label(Path.GetFileName(file), 15);
+                firstMatch ??= file;
+                var name = Label(title, 15);
                 name.FontWeight = FontWeight.SemiBold;
                 name.MaxWidth = 490;
                 name.TextWrapping = TextWrapping.NoWrap;
@@ -83,7 +88,13 @@ internal sealed partial class StudioWindow
                 ToolTip.SetTip(button, file);
                 AutomationProperties.SetName(button, file);
                 button.Click += (_, _) => dialog.Close(new FileSelection(FileSource.Recent, file));
-                list.Children.Add(button);
+                if (!projectSearch) list.Children.Add(button);
+                else
+                {
+                    var edit = SecretIcon(EditPath, Ui.Text("Настройки файла") + " · " + title);
+                    edit.Click += (_, _) => dialog.Close(new FileSelection(FileSource.Settings, file, query));
+                    list.Children.Add(Pair(button, edit, "*,Auto"));
+                }
             }
             if (list.Children.Count == 0)
                 list.Children.Add(Label(Ui.Text(!projectSearch ? "Нет недавно открытых файлов." :
@@ -93,9 +104,9 @@ internal sealed partial class StudioWindow
         search.TextChanged += (_, _) => Filter();
         search.KeyDown += (_, e) =>
         {
-            if (e.Key != Key.Enter || list.Children.FirstOrDefault() is not Button first) return;
+            if (e.Key != Key.Enter || firstMatch == null) return;
             e.Handled = true;
-            dialog.Close(new FileSelection(FileSource.Recent, AutomationProperties.GetName(first)));
+            dialog.Close(new FileSelection(FileSource.Recent, firstMatch));
         };
         var heading = Label(Ui.Text("Недавно открытые"), 19);
         heading.IsVisible = !projectSearch;
@@ -115,9 +126,11 @@ internal sealed partial class StudioWindow
         finally { pinDialog = null; SetStatus(""); }
     }
 
-    private async Task<bool> FileSettings(string file, string? detected, Guid selectedKey, bool sops)
+    private async Task<bool> FileSettings(string file, string? detected, Guid selectedKey, bool? sops)
     {
         var current = manager.Attachment(file);
+        var name = new TextBox { Text = current?.DisplayName ?? "", Watermark = Path.GetFileName(file), MaxLength = 100 };
+        var nameField = Labeled(Ui.Text("Название в проекте"), name);
         var options = manager.Projects.Prepend(StudioProject.UnassignedOption).ToArray();
         var preferred = current?.Project ?? manager.CurrentProject?.Id;
         var project = ProjectChoice(options, options.FirstOrDefault(p => p.Id == preferred)?.Name ?? "");
@@ -135,7 +148,7 @@ internal sealed partial class StudioWindow
             var id = ((StudioProject)project.SelectedItem!).Id;
             var attached = id != Guid.Empty;
             var inScope = manager.CurrentProject is not { } scope || scope.Id == id;
-            formatField.IsVisible = attached;
+            nameField.IsVisible = formatField.IsVisible = attached;
             keyField.IsVisible = attached && manager.IsOpen && inScope;
             available = keyField.IsVisible ? manager.ConfigurationKeys(id) : [];
             keys.ItemsSource = available.Select(k => k.ToString()).Prepend(Ui.Text("Без ключа")).ToArray();
@@ -148,13 +161,40 @@ internal sealed partial class StudioWindow
         project.SelectionChanged += (_, _) => Update();
         Update();
         var fields = new StackPanel { Spacing = 12, Children = { Label(file, 14),
-            Labeled(Ui.Text("Проект"), project), formatField, keyField, explanation } };
+            Labeled(Ui.Text("Проект"), project), nameField, formatField, keyField, explanation } };
+        if (current != null)
+        {
+            var remove = new Button { Content = Ui.Text("Удалить из проекта") };
+            remove.Classes.Add("danger");
+            var error = ErrorLabel("");
+            error.IsVisible = false;
+            remove.Click += async (_, _) =>
+            {
+                if (TopLevel.GetTopLevel(remove) is not Window dialog || pendingSystemLock) return;
+                var message = manager.FileLabel(file) + "\n" + file + "\n\n" +
+                    Ui.Text("Удалить привязку и настройки файла? Сам файл останется на диске.");
+                if (!await ConfirmDiscard(dialog, message, Ui.Text("Удалить из проекта"), "Удалить из проекта", "Отмена")) return;
+                try
+                {
+                    manager.ConfigureFile(file, Guid.Empty, null, Guid.Empty);
+                    dialog.Close(true);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
+                    InvalidDataException or System.Security.Cryptography.CryptographicException)
+                {
+                    error.Text = Ui.Text("Не удалось сохранить настройки файла.");
+                    error.IsVisible = true;
+                }
+            };
+            fields.Children.Add(remove);
+            fields.Children.Add(error);
+        }
         return await ProjectDialog(Ui.Text("Настройки файла"), fields, project, () =>
         {
             var id = ((StudioProject)project.SelectedItem!).Id;
             if (current == null && id == Guid.Empty) throw new InvalidOperationException(Ui.Text("Выберите проект."));
             var key = keys.SelectedIndex > 0 ? available[keys.SelectedIndex - 1].Id : Guid.Empty;
-            manager.ConfigureFile(file, id, formats.SelectedIndex > 0 ? Configuration.Formats[formats.SelectedIndex - 1] : null, key, sops || key != Guid.Empty);
+            manager.ConfigureFile(file, id, formats.SelectedIndex > 0 ? Configuration.Formats[formats.SelectedIndex - 1] : null, key, key != Guid.Empty ? true : sops, name.Text ?? "");
         });
     }
 }

@@ -7,13 +7,13 @@ using Avalonia.Utilities;
 namespace Skopka.Studio;
 
 // Half-open offsets into the original source. Line is zero-based.
-internal readonly record struct SourceFold(int Line, int Start, int End);
+internal readonly record struct SourceFold(int Line, int Start, int End, bool Scalar = false);
 
 internal sealed partial class Configuration
 {
-    internal SourceFold[] FoldRanges()
+    internal SourceFold[] FoldRanges(bool wrapValues = false)
     {
-        if (Format is not ("JSON" or "JSON5" or "YAML")) return [];
+        if (Flat && !wrapValues) return [];
         var starts = SourceLines(Text);
         var folds = new Dictionary<int, SourceFold>();
         int Line(int offset)
@@ -23,8 +23,23 @@ internal sealed partial class Configuration
         }
         void Visit(JsonItem node)
         {
-            if (node.Shape == 0) return;
             int start = node.Start, end = Math.Min(Text.Length, node.End);
+            if (node.Shape == 0)
+            {
+                if (!wrapValues) return;
+                while (end > start && Text[end - 1] is '\r' or '\n') end--;
+                if (end - start > 1 && Text[start] is '"' or '\'' && Text[end - 1] == Text[start])
+                {
+                    start++;
+                    end--;
+                }
+                if (end - start <= 3) return;
+                int line = Line(start);
+                if (!folds.TryGetValue(line, out var previous) || previous.Scalar && end - start > previous.End - previous.Start)
+                    folds[line] = new SourceFold(line, start, end, true);
+                return;
+            }
+            if (Flat) { foreach (var child in node.Children) Visit(child); return; }
             if (start >= end) return;
             if (Text[start] == node.Shape && Text[end - 1] == (node.Shape == '{' ? '}' : ']'))
             {

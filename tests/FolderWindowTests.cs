@@ -79,6 +79,60 @@ internal static class FolderWindowTests
             Field<TextBox>("Поиск").Clear();
             await Idle();
         }
+        editor.TextWrapping = Avalonia.Media.TextWrapping.Wrap;
+        ScrollViewer.SetHorizontalScrollBarVisibility(editor, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
+        string longValue = new string('x', 480) + "needle" + new string('y', 550);
+        foreach (var sample in new[] {
+            "{\n  \"secret\": \"" + longValue + "\",\n  \"next\": 1\n}",
+            "root:\n  secret: " + longValue + "\n  next: 1",
+            "A=1\nSECRET=" + longValue + "\nNEXT=1",
+            "[main]\nsecret=" + longValue + "\nnext=1" })
+        {
+            editor.Text = sample;
+            await Task.Delay(400);
+            int before = presenter.TextLayout.TextLines.Count;
+            lines.ToggleFold(1);
+            await Task.Delay(120);
+            if (editor.Text != sample || presenter.TextLayout.TextLines.Count >= before)
+                throw new Exception("Wrapped value did not fold: " + sample[0]);
+            await Preview("wrapped-" + (int)sample[0]);
+            Field<TextBox>("Поиск").Text = "needle";
+            await Task.Delay(180);
+            if (editor.SelectedText != "needle" || presenter.TextLayout.TextLines.Count != before)
+                throw new Exception("Search failed to reveal wrapped value");
+            Field<TextBox>("Поиск").Clear();
+            await Idle();
+        }
+        Console.WriteLine("PASS: wrapped scalar folding, search and source preservation in JSON, YAML, dotenv and INI");
+        editor.Text = "{\"notes\": \"original\"}";
+        await Task.Delay(400);
+        Field<CheckBox>("Поиск по пути").IsChecked = true;
+        Field<TextBox>("Поиск").Text = "notes";
+        await Idle();
+        await Press("Изменить значение");
+        var value = Field<TextBox>("Значение JSON");
+        string draft = string.Join("\n", Enumerable.Repeat("Long text for editing in the field.", 40));
+        value.Text = draft;
+        await WaitFor(() => value.IsFocused && value.Bounds.Height > 200);
+        value.CaretIndex = 47;
+        var beforeExpand = value.Bounds;
+        await Press("Развернуть поле");
+        await WaitFor(() => value.Bounds.Height > beforeExpand.Height && value.Bounds.Width > beforeExpand.Width);
+        if (!value.IsFocused || value.CaretIndex != 47 || value.Text != draft || !editor.Text.Contains("original"))
+            throw new Exception("Expansion changed the draft or focus");
+        await Preview("expanded-field");
+        await Press("Свернуть поле");
+        await WaitFor(() => value.Bounds.Size == beforeExpand.Size);
+        if (!value.IsFocused || value.CaretIndex != 47 || value.Text != draft || value.IsReadOnly)
+            throw new Exception("Collapse changed the draft or focus");
+        await Press("Развернуть поле");
+        value.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
+        await WaitFor(() => value.IsReadOnly && value.Bounds.Height < 100);
+        if (value.Text != "original" || Field<Button>("Развернуть поле").IsEffectivelyVisible)
+            throw new Exception("Escape retained expanded draft");
+        Field<TextBox>("Поиск").Clear();
+        Field<CheckBox>("Поиск по пути").IsChecked = false;
+        Console.WriteLine("PASS: expanding multiline field preserves focus, caret and draft, Escape resets layout");
         editor.Clear();
         await Idle();
         Console.WriteLine("PASS: native JSON/YAML folding, original offsets, gutter and search");

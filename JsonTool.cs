@@ -90,11 +90,13 @@ internal sealed partial class StudioWindow
             Padding = new Thickness(8), Child = outline };
         Paint(treeFrame, Border.BackgroundProperty, "Surface");
         Paint(treeFrame, Border.BorderBrushProperty, "Line");
-        var layout = new ComboBox { ItemsSource = new[] { Ui.Text("Исходный"), Ui.Text("Компактный"), Ui.Text("Форматированный") },
-            SelectedIndex = 0, MinWidth = 162, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(layout, Ui.Text("Вид JSON"));
-        var unicode = new CheckBox { Content = Label(Ui.Text("Раскрывать Unicode-экранирование"), 13), VerticalAlignment = VerticalAlignment.Center };
-        ToolTip.SetTip(unicode, @"\u0417 → З");
+        var actions = new MenuFlyout();
+        var tools = new Button { Content = Row(Label(Ui.Text("Действия с текстом"), 14),
+            Glyph("M5 8L12 15L19 8L20.5 9.5L12 18L3.5 9.5Z")), Flyout = actions,
+            HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 36 };
+        AutomationProperties.SetName(tools, Ui.Text("Действия с текстом"));
+        actions.Opened += (_, _) => editorDropdownOpen = true;
+        actions.Closed += (_, _) => { editorDropdownOpen = false; relayoutMenu?.Invoke(); };
         var copy = new Button { Content = Row(Glyph(CopyPath), Label(Ui.Text("Копировать"), 14)), IsEnabled = false,
             VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(copy, Ui.Text("Копировать JSON"));
@@ -121,7 +123,7 @@ internal sealed partial class StudioWindow
         var target = new ComboBox { ItemsSource = Configuration.Formats, SelectedIndex = 0, MinWidth = 95 };
         AutomationProperties.SetName(target, Ui.Text("Конвертация"));
         var convert = Command("Преобразовать");
-        var filename = Label(Path.GetFileName(tab.File) ?? "", 14);
+        var filename = Label("", 14);
         ToolTip.SetTip(filename, tab.File);
         filename.TextTrimming = TextTrimming.CharacterEllipsis;
         filename.TextWrapping = TextWrapping.NoWrap;
@@ -139,12 +141,20 @@ internal sealed partial class StudioWindow
         AutomationProperties.SetName(field, Ui.Text("Имя поля"));
         var reveal = SecretIcon(EyePath, Ui.Text("Раскрыть"));
         var pencil = SecretIcon(EditPath, Ui.Text("Изменить значение"));
+        var copyValue = SecretIcon(CopyPath, Ui.Text("Копировать значение"));
+        const string expandPath = "M14 3H21V10H19V6.4L14 11.4L12.6 10L17.6 5H14Z M10 21H3V14H5V17.6L10 12.6L11.4 14L6.4 19H10Z";
+        const string collapsePath = "M13 4H15V7.6L20 2.6L21.4 4L16.4 9H20V11H13Z M11 20H9V16.4L4 21.4L2.6 20L7.6 15H4V13H11Z";
+        var expand = SecretIcon(expandPath, Ui.Text("Развернуть поле"));
+        expand.Focusable = false;
         var types = new[] { Ui.Text("Строка"), Ui.Text("Число"), Ui.Text("Логическое значение"), "null" };
         var kind = SecretIcon("M5 8L12 15L19 8L20.5 9.5L12 18L3.5 9.5Z", Ui.Text("Тип поля"));
         var typeMenu = new MenuFlyout();
         kind.Flyout = typeMenu;
-        var value = new TextBox { AcceptsReturn = true, MinHeight = 38, MaxHeight = 235, TextWrapping = TextWrapping.Wrap,
-            InnerRightContent = Row(kind, reveal, pencil), IsReadOnly = true,
+        var valueTools = Row(kind, reveal, copyValue, pencil, expand);
+        valueTools.VerticalAlignment = VerticalAlignment.Top;
+        const double compactHeight = 235;
+        var value = new TextBox { AcceptsReturn = true, MinHeight = 38, MaxHeight = compactHeight, TextWrapping = TextWrapping.Wrap,
+            InnerRightContent = valueTools, IsReadOnly = true,
             VerticalContentAlignment = VerticalAlignment.Center, IsUndoEnabled = false };
         AutomationProperties.SetName(value, Ui.Text("Значение JSON"));
         const string openLock = "M5 10H15V7A3 3 0 0 0 9 7H7A5 5 0 0 1 17 7V10H19V22H5Z M11 14V18H13V14Z";
@@ -164,7 +174,15 @@ internal sealed partial class StudioWindow
         var entries = new StackPanel { Spacing = 5 };
         var fieldError = ErrorLabel("", 14);
         fieldError.IsVisible = false;
-        var editRow = FieldRow(field, value, fieldLock);
+        // Keep the same TextBox in the visual tree. Reparenting would trigger apply-on-blur.
+        var editRow = new Grid
+        {
+            ColumnDefinitions = new("1*,2*,34"), ColumnSpacing = 12, RowDefinitions = new("Auto,Auto"),
+            Children = { field, value, fieldLock }
+        };
+        Grid.SetColumn(value, 1);
+        Grid.SetColumn(fieldLock, 2);
+        fieldLock.VerticalAlignment = VerticalAlignment.Center;
         var editingBlock = new StackPanel { Spacing = 4, Children = { editRow, fieldError } };
         void AlignError()
         {
@@ -178,6 +196,39 @@ internal sealed partial class StudioWindow
         const double inspectorWidth = 756;
         var inspector = new ScrollViewer { Content = details, IsVisible = false, MaxWidth = inspectorWidth,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(8, 0, 0, 0) };
+        bool expanded = false;
+        void FitValue()
+        {
+            value.Height = expanded ? Math.Max(260, inspector.Bounds.Height - 185) : double.NaN;
+        }
+        void ExpandValue(bool enabled)
+        {
+            if (expanded == enabled) return;
+            expanded = enabled;
+            Grid.SetColumnSpan(field, enabled ? 2 : 1);
+            Grid.SetRow(value, enabled ? 1 : 0);
+            Grid.SetColumn(value, enabled ? 0 : 1);
+            Grid.SetColumnSpan(value, enabled ? 3 : 1);
+            editRow.RowSpacing = enabled ? 6 : 0;
+            value.MaxHeight = enabled ? double.PositiveInfinity : compactHeight;
+            value.VerticalContentAlignment = enabled ? VerticalAlignment.Top : VerticalAlignment.Center;
+            FitValue();
+            expand.Content = Glyph(enabled ? collapsePath : expandPath);
+            var hint = Ui.Text(enabled ? "Свернуть поле" : "Развернуть поле");
+            ToolTip.SetTip(expand, hint);
+            AutomationProperties.SetName(expand, hint);
+        }
+        inspector.SizeChanged += (_, _) => { if (expanded) FitValue(); };
+        expand.Click += (_, _) =>
+        {
+            if (value.IsReadOnly || busy || pendingSystemLock) return;
+            ExpandValue(!expanded);
+            value.Focus();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!value.IsReadOnly && editingBlock.IsEffectivelyVisible) editingBlock.BringIntoView();
+            }, DispatcherPriority.Loaded);
+        };
         var lines = new ConfigurationLines(input);
         var sourceView = Pair(lines, new Grid { Children = { input, lines.RangeLayer } }, "Auto,*");
         sourceView.ColumnSpacing = 0;
@@ -200,18 +251,16 @@ internal sealed partial class StudioWindow
             editor.Margin = new Thickness(0, 0, inspector.IsVisible && !narrow ? inspector.Width + 8 : 0, 0);
         }
         content.SizeChanged += (_, _) => ArrangeInspector();
-        var tools = new StackPanel { Spacing = 5, Children = { layout, unicode } };
-        layout.HorizontalAlignment = HorizontalAlignment.Stretch;
         hint.TextWrapping = TextWrapping.Wrap;
         foreach (var control in new Control[] { syntaxPicker, openFile, attachment, import, unlock,
             saveFile, saveAs, copy, target, convert }) control.HorizontalAlignment = HorizontalAlignment.Stretch;
         EditorGroup("Поиск", SearchGlyph, path, byPath, hint, error);
         EditorGroup("Файл и формат", "M2 5H10L12 7H22V19H2Z M4 9V17H20V9Z",
             filename, ownerLabel, syntaxPicker, openFile, attachment);
-        EditorGroup("Режим просмотра", "M3 3H21V21H3Z M5 5V19H10V5Z M12 5V19H19V5Z", treeMode, tools, sops, keyOptions);
+        EditorGroup("Режим просмотра", "M3 3H21V21H3Z M5 5V19H10V5Z M12 5V19H19V5Z", treeMode, sops, keyOptions, tools);
         EditorGroup("Документ", "M3 3H17L21 7V21H3Z M6 5V10H16V5Z M6 13V19H18V13Z", saveFile, saveAs, copy);
         EditorGroup("Конвертация", "M3 6H16V3L22 7L16 11V8H3Z M21 16H8V13L2 17L8 21V18H21Z", target, convert);
-        foreach (var picker in new[] { syntaxPicker, keys, target, layout })
+        foreach (var picker in new[] { syntaxPicker, keys, target })
         {
             picker.DropDownOpened += (_, _) => editorDropdownOpen = true;
             picker.DropDownClosed += (_, _) => { editorDropdownOpen = false; relayoutMenu?.Invoke(); };
@@ -291,7 +340,11 @@ internal sealed partial class StudioWindow
             ownerLabel.IsVisible = owner != null;
             if (id != Guid.Empty)
             {
-                if (tab.KeyId != Guid.Empty) RememberKey(id);
+                if (tab.KeyId != Guid.Empty)
+                {
+                    RememberKey(id);
+                    if (selected != null && !Editing()) Inspect(selected);
+                }
                 else SetStatus(Ui.Text("Ключ должен принадлежать этому проекту."), error: true);
             }
             RefreshView();
@@ -322,8 +375,6 @@ internal sealed partial class StudioWindow
             work.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             captureDraft = null;
             if (!tab.Protected) CapturePosition();
-            tab.Unicode = unicode.IsChecked == true;
-            tab.Layout = layout.SelectedIndex;
             parsing?.Cancel();
             document = beforeSourceEdit = null;
             entries.Children.Clear();
@@ -361,7 +412,7 @@ internal sealed partial class StudioWindow
 
         Guid CurrentKey() => keys.SelectedItem is SecretTitle key ? key.Id :
             throw new InvalidOperationException(Ui.Text("Выберите ключ age"));
-        async Task<bool> EnsureKey()
+        async Task<bool> EnsureKey(JsonItem? item = null)
         {
             if (document?.Sealed != true) return true;
             var config = document;
@@ -369,7 +420,14 @@ internal sealed partial class StudioWindow
             if (pendingSystemLock || !manager.IsOpen || body != host || document != config) return false;
             if (!tab.Sops) { tab.Sops = true; sops.IsChecked = true; RefreshView(); }
             if (keys.SelectedItem is SecretTitle) return true;
-            SetStatus(Ui.Text("Выберите ключ age"), error: true);
+            var message = Ui.Text("Не выбран ключ расшифровки. Выберите ключ age в меню SOPS.");
+            if (item != null && selected != null && config.Paths.ContainsKey(item))
+            {
+                if (ActiveField() != item) Inspect(selected, item);
+                ShowFieldError(message);
+                Dispatcher.UIThread.Post(() => fieldError.BringIntoView(), DispatcherPriority.Loaded);
+            }
+            else SetStatus(message, error: true);
             return false;
         }
         void RefreshView()
@@ -380,6 +438,7 @@ internal sealed partial class StudioWindow
             syntaxPicker.IsVisible = !editingFile;
             syntaxPicker.IsEnabled = !sealedFile && !Changed();
             filename.IsVisible = editingFile;
+            filename.Text = tab.File == null ? "" : manager.FileLabel(tab.File);
             saveAs.IsVisible = editingFile;
             convert.IsEnabled = document != null && (!sealedFile || tab.Sops) && !Changed() && target.SelectedItem is string destination && destination != document.Format;
             attachment.IsVisible = editingFile;
@@ -399,14 +458,20 @@ internal sealed partial class StudioWindow
             keyOptions.IsVisible = tab.Sops;
             keyRow.IsVisible = manager.IsOpen;
             unlock.IsVisible = !manager.IsOpen;
-            layout.IsEnabled = unicode.IsEnabled = document?.Format is ("JSON" or "JSON5") && !sealedFile && !tab.Sops;
+            tools.IsVisible = !tab.Tree;
+            tools.IsEnabled = document != null && !Changed();
+            foreach (var item in actions.Items.OfType<MenuItem>())
+                item.IsVisible = document?.Supports((SourceAction)item.Tag!) == true;
             saveAs.IsEnabled = saveFile.IsEnabled = copy.IsEnabled = document != null;
             bool canEdit = !sealedFile || tab.Sops && keys.SelectedItem != null;
             rename.IsVisible = field.IsReadOnly && selected != null && document?.Parent(ActiveField()!)?.Shape == '{';
             rename.IsEnabled = value.IsReadOnly;
             pencil.IsEnabled = field.IsReadOnly && value.IsReadOnly;
+            expand.IsVisible = !value.IsReadOnly;
+            if (value.IsReadOnly) ExpandValue(false);
             kind.IsVisible = !value.IsReadOnly && document?.Flat == false;
             pencil.IsVisible = ActiveField()?.Shape == 0 && value.IsReadOnly;
+            copyValue.IsVisible = pencil.IsVisible && field.IsReadOnly;
             addNode.IsVisible = selected != null && (selected.Shape != 0 || selected != root);
             duplicate.IsVisible = removeNode.IsVisible = selected != null && selected != root;
             addNode.IsEnabled = duplicate.IsEnabled = removeNode.IsEnabled = canEdit && !Changed();
@@ -419,7 +484,6 @@ internal sealed partial class StudioWindow
             reveal.IsEnabled = field.IsReadOnly;
             reveal.Content = Glyph(revealed ? HiddenPath : EyePath);
             ToolTip.SetTip(reveal, Ui.Text(revealed ? "Скрыть" : "Раскрыть"));
-            tools.IsVisible = !tab.Tree && layout.IsEnabled;
         }
         void ResetNode()
         {
@@ -440,8 +504,9 @@ internal sealed partial class StudioWindow
         }
         void ValidateValue()
         {
-            fieldError.IsVisible = false;
+            // The queued TextChanged from rendering a mask must not clear a decryption error.
             if (value.IsReadOnly || document == null || ActiveField() is not { } item) return;
+            fieldError.IsVisible = false;
             try { document.EncodeField(item, value.Text ?? "", editType); }
             catch (InvalidDataException ex)
             {
@@ -559,6 +624,12 @@ internal sealed partial class StudioWindow
             var choice = await ConfigurationFileDialog(false);
             if (pendingSystemLock || choice == null) return;
             if (choice.Source == FileSource.Project) choice = await ConfigurationFileDialog(true);
+            while (!pendingSystemLock && choice is { Source: FileSource.Settings, Path: { } pathToEdit })
+            {
+                await ChangeFileSettings(pathToEdit);
+                if (pendingSystemLock) return;
+                choice = await ConfigurationFileDialog(true, choice.Query);
+            }
             if (pendingSystemLock || choice == null) return;
             var file = choice.Source == FileSource.Disk
                 ? await Pick(Ui.Text("Открыть файл…"), ["*.json", "*.json5", "*.yaml", "*.yml", "*.env", ".env", ".env.*", "*.ini"])
@@ -665,7 +736,7 @@ internal sealed partial class StudioWindow
                 throw new InvalidDataException(Ui.Text("Повреждены метаданные SOPS. Восстановите их перед сохранением."));
             if (document.Sealed && !tab.RulesChanged)
             {
-                if (document.Text != tab.Baseline)
+                if (!OriginalCiphertext(document))
                 {
                     if (!await EnsureKey()) return null;
                     await manager.ReadConfiguration(document, CurrentKey());
@@ -726,19 +797,13 @@ internal sealed partial class StudioWindow
             filename.Text = Path.GetFileName(file);
             ToolTip.SetTip(filename, file);
             tab.Fingerprint = SHA256.HashData(bytes);
+            tab.FormattedCiphertext = null;
             tab.Baseline = text;
             beforeSourceEdit = null;
             tab.RulesChanged = false;
             tab.Text = text;
             caption();
             if (input.Text != text) SetText(text);
-            if (layout.SelectedIndex != 0 || unicode.IsChecked == true)
-            {
-                settingText = true;
-                layout.SelectedIndex = 0;
-                unicode.IsChecked = false;
-                settingText = false;
-            }
             await Parse();
             if (!overwrite) { manager.RememberConfiguration(file!); Refresh(Guid.Empty); }
             SetStatus(backup == null ? Ui.Text("Файл сохранён.") :
@@ -764,7 +829,7 @@ internal sealed partial class StudioWindow
         async Task<bool> ReadSecret(JsonItem item, Action<string> display)
         {
             var config = document;
-            if (config == null || !await EnsureKey()) return false;
+            if (config == null || !await EnsureKey(item)) return false;
             try
             {
                 var raw = await manager.ReadConfiguration(config, CurrentKey(), item);
@@ -783,6 +848,19 @@ internal sealed partial class StudioWindow
                 }
                 return false;
             }
+        }
+        async Task CopyValue(JsonItem? item)
+        {
+            if (item == null || item.Shape != 0 || document is not { } config || !config.Paths.ContainsKey(item) ||
+                Changed() || pendingSystemLock || body != host || input.Text != config.Text) return;
+            string? text = null;
+            if (Masked(item))
+            {
+                if (!await ReadSecret(item, plain => text = plain)) return;
+            }
+            else text = config.EditorValue(item);
+            if (text != null && !pendingSystemLock && document == config && body == host)
+                await CopyText(text);
         }
         async Task Reveal()
         {
@@ -1021,7 +1099,9 @@ internal sealed partial class StudioWindow
                 Button trailing = go;
                 if (child.Shape == 0)
                 {
-                    preview.InnerRightContent = Row(eye, go);
+                    var copyChild = SecretIcon(CopyPath, Ui.Text("Копировать значение") + " · " + child.Name);
+                    copyChild.Click += async (_, _) => await RunAction(() => CopyValue(child));
+                    preview.InnerRightContent = Row(eye, copyChild, go);
                     trailing = SecretIcon(LockIcon, "");
                     trailing.IsVisible = tab.Sops;
                     childLocks.Add((trailing, child));
@@ -1093,7 +1173,7 @@ internal sealed partial class StudioWindow
         {
             if (selected == null || document == null) return;
             var target = ActiveField()!;
-            if (!Masked(target) && !await EnsureKey() || ActiveField() != target) return;
+            if (!Masked(target) && !await EnsureKey(target) || ActiveField() != target) return;
             if (Masked(target) && !revealed)
             {
                 fieldError.IsVisible = false;
@@ -1101,7 +1181,7 @@ internal sealed partial class StudioWindow
                 if (pendingSystemLock || !manager.IsOpen || ActiveField() != target) return;
                 if (!revealed)
                 {
-                    if (!fieldError.IsVisible) return;
+                    if (keys.SelectedItem is not SecretTitle || !fieldError.IsVisible) return;
                     replacing = true;
                     value.PasswordChar = '●';
                     value.Text = originalValue = "";
@@ -1122,7 +1202,7 @@ internal sealed partial class StudioWindow
         pencil.Click += async (_, _) => await RunAction(EditValue);
         async Task EditName()
         {
-            if (Editing() || !await EnsureKey()) return;
+            if (Editing() || !await EnsureKey(ActiveField())) return;
             field.IsReadOnly = false;
             RefreshView();
             Dispatcher.UIThread.Post(() => { field.Focus(); field.SelectAll(); }, DispatcherPriority.Input);
@@ -1356,17 +1436,17 @@ internal sealed partial class StudioWindow
                 hint.Text = "";
                 return;
             }
-            List<JsonItem>? chain;
-            try { chain = root.Route(query); }
-            catch (Exception ex) when (ex is JsonIssue or FormatException) { chain = null; }
-            if (chain == null)
+            if (document == null) return;
+            var hits = document.SearchPath(query);
+            if (hits.Length == 0)
             {
                 hint.Text = Ui.Text("Элемент по этому пути не найден");
                 if (!updatingTree) input.ClearSelection();
                 return;
             }
-            hint.Text = format + " · " + Ui.Text("Элемент найден");
-            ShowRoute(chain);
+            match = (match + step + hits.Length) % hits.Length;
+            hint.Text = hits.Length > 1 ? $"{match + 1} / {hits.Length}" : format + " · " + Ui.Text("Элемент найден");
+            ShowRoute(document.Chain(hits[match]));
         }
 
         void ShowRoute(List<JsonItem> chain)
@@ -1385,29 +1465,51 @@ internal sealed partial class StudioWindow
             Inspect(chain[^1]);
             Dispatcher.UIThread.Post(() => target.BringIntoView(), DispatcherPriority.Loaded);
         }
-        void Render()
+        // A reformat of the loaded ciphertext is a presentation-only change. Record the
+        // exact output so manual edits still go through the existing authenticated read.
+        bool OriginalCiphertext(Configuration source) => source.Text == tab.Baseline ||
+            tab.FormattedCiphertext is { } digest && SHA256.HashData(Encoding.UTF8.GetBytes(source.Text)).SequenceEqual(digest);
+
+        async Task TransformSource(SourceAction action)
         {
-            if (settingText) return;
-            var mode = (JsonLayout)Math.Max(0, layout.SelectedIndex);
-            var decode = unicode.IsChecked == true;
-            if (root == null && (mode != JsonLayout.Original || decode)) return;
-            try
+            if (tab.Tree || !await FinishEdit() || pendingSystemLock ||
+                document is not { } source || input.Text != source.Text || !source.Supports(action)) return;
+            var text = await Task.Run(() => source.Transform(action));
+            if (pendingSystemLock || tab.Protected || document != source || body != host || input.Text != source.Text) return;
+            if (source.Text != text)
             {
-                settingText = true;
-                var text = JsonPresentation.Render(tab.Text, mode, decode);
-                if (text != input.Text)
+                if (CurrentSyntax() == null && (source.Format == "YAML" || source.Flat))
                 {
+                    // A flow-style YAML document can look like JSON5 after compaction.
+                    tab.Syntax = source.Format;
+                    loading = true;
+                    try { syntaxPicker.SelectedItem = source.Format; }
+                    finally { loading = false; }
+                }
+                tab.FormattedCiphertext = source.Sealed && !tab.RulesChanged && OriginalCiphertext(source)
+                    ? SHA256.HashData(Encoding.UTF8.GetBytes(text)) : null;
+                settingText = true;
+                try
+                {
+                    tab.Text = text;
                     input.Text = text;
                     input.ClearSelection();
                     input.CaretIndex = 0;
+                    caption();
                 }
-                SetStatus("");
+                finally { settingText = false; }
+                await Parse();
             }
-            catch (JsonIssue issue) { SetStatus(issue.Message, error: true); }
-            finally { settingText = false; }
+            SetStatus("");
         }
-        layout.SelectionChanged += (_, _) => Render();
-        unicode.IsCheckedChanged += (_, _) => Render();
+        foreach (var (action, label) in new[] { (SourceAction.Format, "Форматировать"),
+            (SourceAction.Compact, "Сжать"), (SourceAction.DecodeUnicode, "Декодировать Unicode") })
+        {
+            var item = new MenuItem { Header = Ui.Text(label), Tag = action };
+            if (action == SourceAction.DecodeUnicode) ToolTip.SetTip(item, @"\u0417 → З");
+            item.Click += async (_, _) => await RunAction(() => TransformSource(action));
+            actions.Items.Add(item);
+        }
         input.TextChanging += (_, _) =>
         {
             if (settingText) return;
@@ -1419,22 +1521,33 @@ internal sealed partial class StudioWindow
                 SetStatus(Ui.Text("После правки исходного текста шифруются все поля."));
             }
             root = null;
-            settingText = true;
+            tab.FormattedCiphertext = null;
             tab.Text = input.Text ?? "";
             caption();
-            layout.SelectedIndex = 0;
-            unicode.IsChecked = false;
-            settingText = false;
         };
+        async Task ChangeFileSettings(string file)
+        {
+            bool current = ProjectStore.Paths.Equals(file, tab.File);
+            if (current && (Changed() || tab.RulesChanged))
+                throw new InvalidOperationException(Ui.Text("Завершите редактирование поля."));
+            var link = manager.Attachment(file);
+            var syntax = current ? document?.Format ?? Configuration.FileFormat(file) : link?.Syntax;
+            var key = current ? tab.KeyId : manager.ConfigurationKey(file);
+            if (!await FileSettings(file, syntax, key, current ? tab.Sops : link?.Sops) || pendingSystemLock) return;
+            foreach (var other in AllTabSets.SelectMany(s => s.Open.Concat(s.Closed)))
+                if (ProjectStore.Paths.Equals(other.File, file)) other.KeyId = Guid.Empty;
+            caption();
+            if (!current) return;
+            var saved = manager.Attachment(file);
+            if (saved?.Sops == true && !tab.Sops) DisplaySops(true);
+            Refresh(Guid.Empty);
+            if (link?.Syntax != saved?.Syntax) await Parse();
+            else if (selected != null && !Editing()) Inspect(selected);
+        }
         attachment.Click += async (_, _) => await RunAction(async () =>
         {
-            if (tab.File == null) return;
             CloseEditorDrawer();
-            if (!await FileSettings(tab.File, document?.Format ?? Configuration.FileFormat(tab.File), tab.KeyId, tab.Sops)) return;
-            if (manager.Attachment(tab.File)?.Sops == true) DisplaySops(true);
-            tab.KeyId = Guid.Empty;
-            Refresh(Guid.Empty);
-            await Parse();
+            if (tab.File != null) await ChangeFileSettings(tab.File);
         });
         syntaxPicker.SelectionChanged += async (_, _) =>
         {
@@ -1446,7 +1559,7 @@ internal sealed partial class StudioWindow
         };
         target.SelectionChanged += (_, _) => RefreshView();
         convert.Click += async (_, _) => await RunAction(ConvertDocument);
-        string? CurrentSyntax() => tab.File == null ? tab.Syntax : manager.Attachment(tab.File)?.Syntax ?? Configuration.FileFormat(tab.File);
+        string? CurrentSyntax() => tab.File == null ? tab.Syntax : manager.Attachment(tab.File)?.Syntax ?? Configuration.FileFormat(tab.File) ?? tab.Syntax;
         async Task StartTree(string text)
         {
             if (!string.IsNullOrWhiteSpace(input.Text)) return;
@@ -1475,7 +1588,7 @@ internal sealed partial class StudioWindow
             root = null;
             document = null;
             ResetNode();
-            copy.IsEnabled = layout.IsEnabled = unicode.IsEnabled = false;
+            copy.IsEnabled = tools.IsEnabled = false;
             outline.Items.Clear(); views.Clear(); paths.Clear();
             selection.Text = "";
             matches.Clear();
@@ -1532,6 +1645,7 @@ internal sealed partial class StudioWindow
             finally { if (parsing == next) parsing = null; }
         }
         import.Click += async (_, _) => await RunAction(ImportKey);
+        copyValue.Click += async (_, _) => await RunAction(() => CopyValue(ActiveField()));
         reveal.Click += async (_, _) =>
         {
             if (value.IsReadOnly) await RunAction(Reveal);
@@ -1635,7 +1749,7 @@ internal sealed partial class StudioWindow
         content.Background = Brushes.Transparent;
         content.PointerPressed += (_, e) =>
         {
-            if (!e.Handled && Editing() && !editRow.IsPointerOver && !typeMenu.IsOpen) content.Focus();
+            if (!e.Handled && Editing() && !new Rect(editRow.Bounds.Size).Contains(e.GetPosition(editRow)) && !typeMenu.IsOpen) content.Focus();
         };
         var modifier = OperatingSystem.IsMacOS() ? "⌘" : "Ctrl+";
         ToolTip.SetTip(saveFile, modifier + "S");
@@ -1674,11 +1788,6 @@ internal sealed partial class StudioWindow
             input.Focus();
             await Parse();
             if (body != host || document == null) return;
-            if (layout.IsEnabled)
-            {
-                layout.SelectedIndex = tab.Layout;
-                unicode.IsChecked = tab.Unicode;
-            }
             if (tab.Node != null && root?.Route(tab.Node) is { } route)
             {
                 updatingTree = true;
