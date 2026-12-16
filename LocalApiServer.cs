@@ -13,29 +13,79 @@ using Avalonia.Threading;
 
 namespace Skopka.Studio;
 
-internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, string? Name, bool Credential)
+internal enum ApiField { Invalid, Password, Credential, Token, PublicKey, PrivateKey, Sops }
+internal enum ApiPermission { Passwords, PublicKeys, PrivateKeys, Sops }
+
+// A separate selector prevents older servers from interpreting new requests as password requests.
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+internal sealed record ApiTarget(string Kind, Guid? Id = null, string? Project = null,
+    string? Name = null, string? File = null, string? Path = null);
+
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, string? Name, bool Credential, ApiTarget? Target = null)
 {
-    internal bool Valid => Session != Guid.Empty && (Id.HasValue
-        ? Id != Guid.Empty && Project == null && Name == null
-        : !string.IsNullOrWhiteSpace(Project) && !string.IsNullOrWhiteSpace(Name));
+    internal ApiField Field => Target switch
+    {
+        null => Credential ? ApiField.Credential : ApiField.Password,
+        { Kind: "token" } => ApiField.Token,
+        { Kind: "publicKey" } => ApiField.PublicKey,
+        { Kind: "privateKey" } => ApiField.PrivateKey,
+        { Kind: "sops" } => ApiField.Sops,
+        _ => ApiField.Invalid
+    };
+
+    internal static ApiPermission Permission(ApiField field) => field switch
+    {
+        ApiField.Password or ApiField.Credential or ApiField.Token => ApiPermission.Passwords,
+        ApiField.PublicKey => ApiPermission.PublicKeys,
+        ApiField.PrivateKey => ApiPermission.PrivateKeys,
+        ApiField.Sops => ApiPermission.Sops,
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
+    internal bool Valid
+    {
+        get
+        {
+            static bool Text(string? s) => !string.IsNullOrWhiteSpace(s) && !s.Any(char.IsControl);
+            static bool Selector(Guid? id, string? project, string? name) => id.HasValue
+                ? id != Guid.Empty && project == null && name == null
+                : Text(project) && Text(name);
+            if (Session == Guid.Empty || Field == ApiField.Invalid) return false;
+            if (Target == null) return Selector(Id, Project, Name);
+            if (Id != null || Project != null || Name != null || Credential) return false;
+            if (Field == ApiField.Sops)
+                return Target.Id == null && Target.Name == null && Text(Target.Project) && Text(Target.File) && Text(Target.Path);
+            return Target.File == null && Target.Path == null && Selector(Target.Id, Target.Project, Target.Name);
+        }
+    }
 }
 
 internal sealed record LocalApiPeer(int Pid, long Started, string Image);
-internal sealed record PasswordGrant(LocalApiPeer Peer, Guid Session, Guid Scope, Guid Entry, DateTimeOffset? Updated, bool Credential);
+internal sealed record SopsGrant(FileAttachment File, string FieldPath, string Digest);
+internal sealed record PasswordGrant(LocalApiPeer Peer, Guid Session, Guid Scope, Guid Entry, DateTimeOffset? Updated,
+    ApiField Field, SopsGrant? Sops = null);
 
 internal sealed class PasswordGrants
 {
     internal const long Lifetime = 2 * 60 * 60 * 1000;
     private readonly Dictionary<PasswordGrant, long> expires = [];
 
-    internal bool Allows(PasswordGrant key, long now) => expires.TryGetValue(key, out var end) && now < end;
+    internal bool Allows(PasswordGrant key, long now) => key.Field != ApiField.PrivateKey && expires.TryGetValue(key, out var end) && now < end;
 
     internal void Allow(PasswordGrant key, long now)
     {
+        if (key.Field == ApiField.PrivateKey) return;
         foreach (var old in expires.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
             expires.Remove(old);
         if (expires.Count >= 256) expires.Clear();
         expires[key] = now + Lifetime;
+    }
+
+    internal void Revoke(ApiPermission permission)
+    {
+        foreach (var key in expires.Keys.Where(k => PasswordRequest.Permission(k.Field) == permission).ToArray())
+            expires.Remove(key);
     }
 
     internal void Clear() => expires.Clear();

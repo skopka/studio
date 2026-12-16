@@ -35,11 +35,13 @@ jobs:
           if ((Get-FileHash $path).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') {throw 'Inno hash'}
           $proc = Start-Process -FilePath $path -WindowStyle Hidden -Wait -PassThru -ArgumentList "/CURRENTUSER /PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=$env:RUNNER_TEMP\inno"
           if ($proc.ExitCode) {throw 'Inno Setup unavailable'}
+          ./tests/installer-version.ps1 -Compiler "$env:RUNNER_TEMP\inno\ISCC.exe"
           ./scripts/windows.ps1 -Unsigned -Arch ${{ matrix.arch }} -Compiler "$env:RUNNER_TEMP\inno\ISCC.exe"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libtss2-dev
+          sh tests/installer-version.sh
           bash scripts/linux.sh
       - uses: actions/upload-artifact@v4
         with:

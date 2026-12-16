@@ -1,5 +1,7 @@
+#define StudioAppId "ru.skopka.studio"
 [Setup]
-AppId=ru.skopka.studio
+AppId={#StudioAppId}
+SetupMutex={#StudioAppId}.setup
 AppName=Skopka Studio
 AppVersion={#ProductVersion}
 AppPublisher=Skopka
@@ -40,6 +42,8 @@ Name: "{autoprograms}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"
 Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks: desktopicon; Check: DesktopShortcutMissing
 [Run]
 Filename: "{app}\Skopka.Studio.exe"; Description: "{cm:LaunchProgram,Skopka Studio}"; Flags: nowait postinstall skipifsilent
+
+#include "version-guard.iss"
 
 [Code]
 function DesktopShortcutMissing: Boolean;

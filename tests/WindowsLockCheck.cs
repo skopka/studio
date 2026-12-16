@@ -35,7 +35,7 @@ public sealed class WindowsLockCheck : Application
             {
                 if (desktop.Args?.Contains("--windows-powershell") == true || desktop.Args?.Contains("--local-api") == true)
                 {
-                    await LocalApiTests.Check(desktop, window, manager);
+                    await LocalApiTests.Check(desktop, window, manager, directory.FullName);
                     return;
                 }
                 if (desktop.Args?.Contains("--windows-updates") == true)

@@ -9,18 +9,18 @@ using Skopka.Studio;
 
 internal static class LocalApiTests
 {
-    internal static async Task Check(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window, SecretManager manager)
+    internal static async Task Check(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window, SecretManager manager, string directory)
     {
         void Check(bool success, string step)
         {
             if (!success) throw new Exception(step);
         }
         var grants = new PasswordGrants();
-        var key = new PasswordGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null, false);
+        var key = new PasswordGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null, ApiField.Password);
         grants.Allow(key, 0);
         Check(grants.Allows(key, PasswordGrants.Lifetime - 1) && !grants.Allows(key, PasswordGrants.Lifetime), "Absolute expiry");
         foreach (var other in new[] { key with { Session = Guid.NewGuid() }, key with { Peer = key.Peer with { Started = 3 } },
-            key with { Peer = key.Peer with { Pid = 4 } }, key with { Peer = key.Peer with { Image = "other" } }, key with { Scope = Guid.NewGuid() }, key with { Credential = true },
+            key with { Peer = key.Peer with { Pid = 4 } }, key with { Peer = key.Peer with { Image = "other" } }, key with { Scope = Guid.NewGuid() }, key with { Field = ApiField.Credential },
             key with { Entry = Guid.NewGuid() }, key with { Updated = DateTimeOffset.UtcNow } })
             Check(!grants.Allows(other, 1), "Grant isolation");
         grants.Clear();
@@ -38,6 +38,34 @@ internal static class LocalApiTests
         Add("Duplicate");
         Add("Duplicate", folder.Id);
         var token = manager.AddSecret("Work", "Token", "sample");
+        var age = await SecretGenerator.Age();
+        var ssh = SecretGenerator.Ssh("Ed25519");
+        var identity = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Work", "Age", SecretKind.Age),
+            age.Private) { Details = new SecretDetails { PublicKey = age.Public } }, []);
+        var sshTitle = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Work", "SSH", SecretKind.Ssh),
+            ssh.Private) { Details = new SecretDetails { PublicKey = ssh.Public } }, []);
+        Check(await manager.ApiPublicKey(identity, "") == age.Public && await manager.ApiPublicKey(sshTitle, "") == ssh.Public &&
+            await manager.ApiPublicKey(identity, age.Private) == null && await manager.ApiPublicKey(sshTitle, ssh.Private) == null,
+            "Legacy key derivation and public field isolation");
+        manager.SelectProject(project.Id);
+        var file = Path.Combine(directory, "config.json");
+        var config = new Configuration("""{"db":{"password":"test-value","user":"demo"},"items":[42],"open":"clear"}""");
+        var ciphertext = await manager.ProtectConfiguration(config, identity.Id, ["$.open"]);
+        await File.WriteAllTextAsync(file, ciphertext);
+        manager.ConfigureFile(file, project.Id, "JSON", identity.Id, displayName: "Database");
+        var otherFile = Path.Combine(directory, "other.json");
+        manager.ConfigureFile(otherFile, project.Id, "JSON", Guid.Empty, displayName: "Unbound");
+        foreach (var (syntax, source, field) in new[] {
+            ("YAML", "db:\n  token: hello\n", "db.token"), (".env", "TOKEN=hello\n", "TOKEN"), ("INI", "[db]\ntoken=hello\n", "db.token") })
+        {
+            var saved = Path.Combine(directory, "fixture-" + syntax);
+            var text = await manager.ProtectConfiguration(new Configuration(source, syntax: syntax), identity.Id, []);
+            await File.WriteAllTextAsync(saved, text);
+            manager.ConfigureFile(saved, project.Id, syntax, identity.Id);
+            var value = await ApiSopsValue.Load(manager.Attachment(saved)!, field, default);
+            Check(value != null && await manager.ApiExtract(value, identity.Id) == "hello", "SOPS " + syntax);
+        }
+        Console.WriteLine("PASS: public key derivation and SOPS extraction for YAML, .env and INI");
         manager.SelectProject(Guid.Empty);
         var request = new PasswordRequest(Guid.NewGuid(), null, "work", "login", false);
         Check(manager.PasswordMatches(request).Single().Id == title.Id &&
@@ -46,6 +74,24 @@ internal static class LocalApiTests
             manager.PasswordMatches(new(request.Session, token.Id, null, null, false)).Length == 0, "Exact lookup");
         Console.WriteLine("PASS: project lookup independent of selection, ambiguous names and non-login rejection");
 
+        PasswordRequest Query(ApiTarget target) => new(request.Session, null, null, null, false, target);
+        var privateQuery = Query(new("privateKey", identity.Id));
+        Check(!Query(new("anything", identity.Id)).Valid && !Query(new("sops", identity.Id)).Valid &&
+            !Query(new("token", token.Id, Path: "db.password")).Valid &&
+            !(privateQuery with { Credential = true }).Valid && !(privateQuery with { Id = token.Id }).Valid &&
+            manager.PasswordMatches(privateQuery).Single() == manager.AllTitles.Single(t => t.Id == identity.Id) &&
+            manager.PasswordMatches(Query(new("token", identity.Id))).Length == 0 &&
+            manager.PasswordMatches(Query(new("publicKey", token.Id))).Length == 0, "Request type isolation");
+        var once = key with { Field = ApiField.PrivateKey };
+        grants.Allow(once, 0);
+        Check(!grants.Allows(once, 1), "Never cache private keys");
+        var link = manager.Attachment(file)!;
+        Check(manager.ApiFileKey(link)?.Id == identity.Id && manager.ApiFileKey(manager.Attachment(otherFile)!) == null,
+            "Attached age key required");
+        Check(manager.ApiFiles(new("sops", Project: "Other", File: "Database")).Length == 0 &&
+            manager.ApiFiles(new("sops", Project: "Work", File: file)).Length == 0, "File scope");
+        Console.WriteLine("PASS: typed selectors, no private grants, only project attachments with a bound key");
+
         Window Active() => desktop.Windows.Last(w => w.IsVisible);
         void Click(string text)
         {
@@ -53,8 +99,8 @@ internal static class LocalApiTests
                 AutomationProperties.GetName(b) == text || Equals(b.Content, text));
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
-        ToggleSwitch Toggle() => window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
-            AutomationProperties.GetName(t) == "Локальный API");
+        ToggleSwitch Toggle(string name = "Локальный API") => window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
+            AutomationProperties.GetName(t) == name);
         Click("Настройки");
         await Task.Delay(150);
         var idle = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "15 мин"));
@@ -85,6 +131,8 @@ internal static class LocalApiTests
         Check(Active() == window && Toggle().IsChecked == false, "Cancel enabled API");
         await Enable();
         Check(!manager.IsOpen, "Settings PIN unlocked vault");
+        Check(Toggle("Пароли и токены").IsChecked == true && Toggle("Приватные ключи").IsChecked == false &&
+            Toggle("Публичные ключи").IsChecked == true && Toggle("Значения из файлов SOPS").IsChecked == true, "Permission defaults");
         manager.Unlock(master);
         Console.WriteLine("PASS: PIN before API activation, wrong PIN, cancellation, separate vault lock");
         Console.WriteLine("PASS: opt-in and one/four hour idle settings");
@@ -150,6 +198,35 @@ internal static class LocalApiTests
                     raise RuntimeError("unexpected grant reuse")
                 except PermissionError:
                     pass
+                def denied(f, *args, **kwargs):
+                    try:
+                        f(*args, **kwargs)
+                    except PermissionError:
+                        return
+                    raise RuntimeError("unexpected data access")
+                denied(api.private_key, entry_id="{{identity.Id}}")
+                denied(api.token, entry_id="{{title.Id}}")
+                denied(api.public_key, entry_id="{{token.Id}}")
+                assert api.token(project="Work", name="Token") == "sample"
+                assert api.token(entry_id="{{token.Id}}") == "sample"
+                assert api.public_key(entry_id="{{identity.Id}}").startswith("age1")
+                assert api.public_key(project="Work", name="SSH").startswith("ssh-ed25519 ")
+                for path in ["db", "open", "sops.mac", "db.missing", "db.*"]:
+                    denied(api.sops_secret, "Work", "Database", path)
+                denied(api.sops_secret, "Work", "Unbound", "db.password")
+                assert api.sops_secret("Work", "Database", "db.password") == "test-value"
+                assert api.sops_secret("Work", "config.json", "$.db.password") == "test-value"
+                assert api.sops_secret("Work", "Database", "items[0]") == "42"
+                print("next", flush=True)
+                input()
+                denied(api.token, entry_id="{{token.Id}}")
+                denied(api.sops_secret, "Work", "Database", "db.password")
+                assert api.private_key(entry_id="{{identity.Id}}").startswith("AGE-SECRET-KEY-")
+                denied(api.private_key, entry_id="{{identity.Id}}")
+                assert api.private_key(entry_id="{{sshTitle.Id}}").startswith("-----BEGIN ")
+                print("next", flush=True)
+                input()
+                assert api.token(entry_id="{{token.Id}}") == "sample"
                 """);
             using var client = Process.Start(start)!;
             try
@@ -160,8 +237,34 @@ internal static class LocalApiTests
                 Click("Разрешить на 2 часа");
                 await Prompt(client, "Разрешить на 2 часа");
                 await Prompt(client, "Отклонить");
+                for (int i = 0; i < 5; i++) await Prompt(client, "Разрешить на 2 часа");
+                await Next(client);
+                Toggle("Пароли и токены").IsChecked = false;
+                await Task.Delay(100);
+                async Task Permit(string category)
+                {
+                    Toggle(category).IsChecked = true;
+                    await Task.Delay(120);
+                    Check(Active() != window && Toggle(category).IsChecked != true, "Require PIN for " + category);
+                    Active().GetVisualDescendants().OfType<TextBox>().Single().Text = "012345";
+                    Click("Включить");
+                    await Task.Delay(150);
+                    Check(Active() == window && Toggle(category).IsChecked == true, category);
+                }
+                await Permit("Приватные ключи");
+                await File.WriteAllTextAsync(file, ciphertext + "\n");
+                await client.StandardInput.WriteLineAsync("continue");
+                await Prompt(client, "Отклонить");
+                await Prompt(client, "Разрешить один раз");
+                await Prompt(client, "Отклонить");
+                await Prompt(client, "Разрешить один раз");
+                await Next(client);
+                await Permit("Пароли и токены");
+                await client.StandardInput.WriteLineAsync("continue");
+                await Prompt(client, "Разрешить на 2 часа");
                 await Wait(client, () => client.HasExited);
                 Check(client.ExitCode == 0, "Python session failed");
+                Console.WriteLine("PASS: Python tokens, SSH/age keys, per-request consent, revocation and SOPS field/file scopes");
             }
             finally { if (!client.HasExited) client.Kill(); }
             // Disconnect while Studio is waiting for consent. No orphan dialog or grant.
@@ -208,7 +311,8 @@ internal static class LocalApiTests
             manager.UpdatePin("012345", null);
             Toggle().IsChecked = true;
             await Task.Delay(100);
-            Check(Active() == window && Toggle().IsChecked == true, "No PIN configured");
+            Check(Active() == window && Toggle().IsChecked == true && Toggle("Приватные ключи").IsChecked == false,
+                "No PIN configured, private access reset");
             Toggle().IsChecked = false;
             Console.WriteLine("PASS: Python client, process image, ambiguous lookup, grant reuse, field/session isolation, no-PIN opt-in");
             return;
@@ -229,6 +333,18 @@ internal static class LocalApiTests
             $c = Get-SkopkaCredential -Id '{{title.Id}}'
             if ($c.UserName -ne 'sample' -or $c.GetNetworkCredential().Password -cne 'абв-1234') { throw 'Credential' }
             $c.Password.Dispose()
+            $t = Get-SkopkaToken -Project Work -Name Token
+            if ($t -isnot [securestring] -or $t.Length -ne 6) { throw 'Token' }
+            $t.Dispose()
+            $pub = Get-SkopkaPublicKey -Id '{{identity.Id}}'
+            if ($pub -cne '{{age.Public}}') { throw 'Public key' }
+            $v = Get-SkopkaSopsSecret -Project Work -File Database -Path db.password
+            if ($v -isnot [securestring] -or $v.Length -ne 10) { throw 'SOPS field' }
+            $v.Dispose()
+            $k = Get-SkopkaPrivateKey -Project Work -Name Age
+            if ($k -isnot [securestring] -or $k.Length -ne {{age.Private.Length}}) { throw 'Private key' }
+            $k.Dispose()
+            try { $null = Get-SkopkaPrivateKey -Id '{{identity.Id}}'; exit 7 } catch {}
             'next'
             $null = [Console]::ReadLine()
             try { $null = Get-SkopkaPassword -Id '{{title.Id}}'; exit 7 } catch { exit 0 }
@@ -243,13 +359,20 @@ internal static class LocalApiTests
                 await Wait(other, () => other.HasExited);
                 Check(other.ExitCode == 0, "Deny");
             }
+            Toggle("Приватные ключи").IsChecked = true;
+            await Task.Delay(150);
+            Active().GetVisualDescendants().OfType<TextBox>().Single().Text = "012345";
+            Click("Включить");
+            await Task.Delay(150);
             window.OnComputerLocked();
             Check(!manager.IsOpen, "Lock");
             await ps.StandardInput.WriteLineAsync("continue");
             await Wait(ps, () => Active() != window && Active().GetVisualDescendants().OfType<TextBox>().Any());
             Active().GetVisualDescendants().OfType<TextBox>().Single().Text = master;
             Click("Открыть");
-            await Prompt(ps, "Разрешить на 2 часа");
+            for (int i = 0; i < 4; i++) await Prompt(ps, "Разрешить на 2 часа");
+            await Prompt(ps, "Разрешить один раз");
+            await Prompt(ps, "Отклонить");
             await Next(ps);
             Toggle().IsChecked = false;
             await Enable();

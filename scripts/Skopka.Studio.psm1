@@ -45,8 +45,8 @@ namespace Skopka.Studio
                     using (var reader = new BinaryReader(pipe))
                     {
                         int bytes = reader.ReadInt32();
-                        if (bytes == -2) throw new IOException("Multiple entries match. Use -Id from the entry card.");
-                        if (bytes == -1) throw new IOException("Request denied, Studio busy, or login entry unavailable.");
+                        if (bytes == -2) throw new IOException("Multiple matches. Use an entry ID or a unique file label.");
+                        if (bytes == -1) throw new IOException("Request denied, Studio busy, or value unavailable.");
                         int length = reader.ReadInt32();
                         if (bytes <= 0 || bytes > 65536 || bytes % 2 != 0 || length < 0 || length > 65536 || length % 2 != 0)
                             throw new InvalidDataException();
@@ -70,19 +70,32 @@ namespace Skopka.Studio
 }
 
 function Request-StudioPassword {
-    param($Parameters, [bool]$Credential)
+    param($Parameters, [bool]$Credential, [string]$Kind)
     $ErrorActionPreference = 'Stop'
     $query = @{Session = $script:SessionId.ToString(); Credential = $Credential}
-    if ($Parameters.ContainsKey('Id')) {
-        $query.Id = $Parameters.Id.ToString()
+    $target = $query
+    if ($Kind) {
+        $target = @{Kind = $Kind}
+        $query.Target = $target
+    }
+    if ($Kind -eq 'sops') {
+        $target.Project = $Parameters.Project
+        $target.File = $Parameters.File
+        $target.Path = $Parameters.Path
+    } elseif ($Parameters.ContainsKey('Id')) {
+        $target.Id = $Parameters.Id.ToString()
     } else {
-        $query.Project = $Parameters.Project
-        $query.Name = $Parameters.Name
+        $target.Project = $Parameters.Project
+        $target.Name = $Parameters.Name
     }
     $login = ''
     Write-Verbose "Requesting access from Studio for PowerShell PID $PID"
     $password = [Skopka.Studio.PasswordClientV1]::Read($script:StudioExe, ($query | ConvertTo-Json -Compress), [ref]$login)
     if ($Credential) { return [pscredential]::new($login, $password) }
+    if ($Kind -eq 'publicKey') {
+        try { return [pscredential]::new('public', $password).GetNetworkCredential().Password }
+        finally { $password.Dispose() }
+    }
     return $password
 }
 
@@ -106,4 +119,44 @@ function Get-SkopkaCredential {
     Request-StudioPassword $PSBoundParameters $true
 }
 
-Export-ModuleMember -Function Get-SkopkaPassword, Get-SkopkaCredential
+function Get-SkopkaToken {
+    [CmdletBinding(DefaultParameterSetName='Name')]
+    param(
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Project,
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Name,
+        [Parameter(Mandatory, ParameterSetName='Id')][guid]$Id
+    )
+    Request-StudioPassword $PSBoundParameters $false 'token'
+}
+
+function Get-SkopkaPublicKey {
+    [CmdletBinding(DefaultParameterSetName='Name')]
+    param(
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Project,
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Name,
+        [Parameter(Mandatory, ParameterSetName='Id')][guid]$Id
+    )
+    Request-StudioPassword $PSBoundParameters $false 'publicKey'
+}
+
+function Get-SkopkaPrivateKey {
+    [CmdletBinding(DefaultParameterSetName='Name')]
+    param(
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Project,
+        [Parameter(Mandatory, ParameterSetName='Name')][ValidateNotNullOrEmpty()][string]$Name,
+        [Parameter(Mandatory, ParameterSetName='Id')][guid]$Id
+    )
+    Request-StudioPassword $PSBoundParameters $false 'privateKey'
+}
+
+function Get-SkopkaSopsSecret {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Project,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$File,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path
+    )
+    Request-StudioPassword $PSBoundParameters $false 'sops'
+}
+
+Export-ModuleMember -Function Get-SkopkaPassword, Get-SkopkaCredential, Get-SkopkaToken, Get-SkopkaPublicKey, Get-SkopkaPrivateKey, Get-SkopkaSopsSecret

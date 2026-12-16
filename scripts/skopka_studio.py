@@ -95,14 +95,34 @@ class Studio:
     def credential(self, **selector):
         return self._request(True, **selector)
 
-    def _request(self, credential, *, entry_id=None, project=None, name=None):
-        data = {"Session": self._session, "Credential": credential}
+    def token(self, **selector):
+        return self._request(False, "token", **selector)[1]
+
+    def public_key(self, **selector):
+        return self._request(False, "publicKey", **selector)[1]
+
+    def private_key(self, **selector):
+        return self._request(False, "privateKey", **selector)[1]
+
+    def sops_secret(self, project, file, path):
+        if not all(isinstance(s, str) and s.strip() for s in (project, file, path)):
+            raise ValueError("Supply project, attached file and field path")
+        target = {"Kind": "sops", "Project": project, "File": file, "Path": path}
+        return self._send({"Session": self._session, "Target": target})[1]
+
+    def _request(self, credential, kind=None, *, entry_id=None, project=None, name=None):
+        data = {}
         if entry_id is not None and project is None and name is None:
             data["Id"] = str(uuid.UUID(str(entry_id)))
         elif entry_id is None and project and name:
             data.update(Project=project, Name=name)
         else:
             raise ValueError("Supply entry_id or both project and name")
+        if kind:
+            return self._send({"Session": self._session, "Target": dict(data, Kind=kind)})
+        return self._send(dict(data, Session=self._session, Credential=credential))
+
+    def _send(self, data):
         request = json.dumps(data, ensure_ascii=False).encode("utf-8")
         if len(request) > 8192:
             raise ValueError("Request too long")
@@ -114,9 +134,9 @@ class Studio:
             stream.flush()
             size, = struct.unpack("<i", _read(stream, 4))
             if size == -2:
-                raise LookupError("Ambiguous name, use entry_id")
+                raise LookupError("Ambiguous name, use entry_id or a unique file label")
             if size == -1:
-                raise PermissionError("Denied, busy or login unavailable")
+                raise PermissionError("Denied, busy or value unavailable")
             length, = struct.unpack("<i", _read(stream, 4))
             if not (0 < size <= 65536 and 0 <= length <= 65536) or (size | length) % 2:
                 raise ValueError("Invalid Studio response")

@@ -44,9 +44,13 @@ mkdir -p "$pkg/DEBIAN" "$pkg/opt" "$pkg/usr/share/applications" "$pkg/usr/share/
 mv "$app" "$pkg/opt/skopka-studio"
 cp scripts/package-version.txt "$pkg/opt/skopka-studio/studio.install"
 cp Assets/studio.png "$pkg/usr/share/pixmaps/skopka-studio.png"
+deb_version=${version/-beta./~beta.}
+sed "s/@STUDIO_VERSION@/$deb_version/g" scripts/debian-version-guard.sh > "$pkg/DEBIAN/prerm"
+install -m755 scripts/debian-version-guard.sh "$pkg/DEBIAN/preinst"
+chmod 755 "$pkg/DEBIAN/prerm"
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: skopka-studio
-Version: ${version/-beta./~beta.}
+Version: $deb_version
 Architecture: $cpu
 Maintainer: Skopka <skopka@users.noreply.github.com>
 Depends: libc6, libgcc-s1, libstdc++6, libfontconfig1, libx11-6, libice6, libsm6, libxrandr2, libxi6, libxcursor1, libxrender1, libicu74 | libicu72 | libicu76 | libicu70, libssl3t64 | libssl3
