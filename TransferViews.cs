@@ -99,6 +99,7 @@ internal sealed partial class StudioWindow
         }
         var options = new StackPanel { IsVisible = false, Spacing = 12, Children =
         {
+            ProjectSearch(choices.Children.Select(c => (AutomationProperties.GetName(c) ?? "", c))),
             new ScrollViewer { Content = choices, MaxHeight = 210 }, SettingRow(relatedLabel, related)
         }};
         var all = Label(Ui.Text("Все проекты и записи"), 14);

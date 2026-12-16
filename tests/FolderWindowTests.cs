@@ -45,6 +45,44 @@ internal static class FolderWindowTests
         window.ImportFilePicker = () => Task.FromResult(source);
         window.Width = 1100;
         window.RequestedThemeVariant = ThemeVariant.Light;
+        await Press("Конфигурация");
+        await WaitFor(() => window.GetVisualDescendants().OfType<ConfigurationLines>().Any());
+        var editor = Field<TextBox>("JSON");
+        var lines = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();
+        var presenter = editor.GetVisualDescendants().OfType<SourcePresenter>().Single();
+        foreach (var sample in new[] {
+            "{\r\n  \"db\": {\r\n    \"port\": 42\r\n  },\r\n  \"next\": 1\r\n}",
+            "root:\n  db:\n    port: 42\n  next: 1" })
+        {
+            editor.Text = sample;
+            await Task.Delay(420);
+            var count = presenter.TextLayout.TextLines.Count;
+            lines.ToggleFold(1);
+            await Task.Delay(90);
+            var next = sample.IndexOf("next", StringComparison.Ordinal);
+            var layout = presenter.TextLayout;
+            if (layout.TextLines.Count >= count || editor.Text != sample ||
+                !layout.TextLines.Any(l => l.FirstTextSourceIndex == sample.LastIndexOf('\n', next) + 1))
+                throw new Exception($"Fold lost original line {next} ({count}): " +
+                    string.Join(", ", layout.TextLines.Select(l => $"{l.FirstTextSourceIndex}/{l.Length}")));
+            editor.CaretIndex = next;
+            await Idle();
+            if (lines.CurrentLine != sample[..next].Count(c => c == '\n') + 1) throw new Exception("Folded line number");
+            await Preview(sample.StartsWith('{') ? "fold-json" : "fold-yaml");
+            editor.Text = sample.Replace(": 1", ": 10");
+            await Task.Delay(320);
+            if (presenter.TextLayout.TextLines.Count >= count) throw new Exception("Edit unfolded a sibling");
+            Field<TextBox>("Поиск").Text = "port";
+            await Task.Delay(170);
+            if (editor.SelectedText != "port" || presenter.TextLayout.TextLines.Count != count)
+                throw new Exception("Search failed to reveal folded match");
+            Field<TextBox>("Поиск").Clear();
+            await Idle();
+        }
+        editor.Clear();
+        await Idle();
+        Console.WriteLine("PASS: native JSON/YAML folding, original offsets, gutter and search");
+        await Press("Основное меню");
         await Press("Мои секреты");
         await Press("Импорт");
         var mode = Field<ComboBox>("Куда импортировать");
@@ -76,6 +114,19 @@ internal static class FolderWindowTests
             .Any(t => t.Text == "Будет добавлено папок: 4.")) throw new Exception("Preview mismatch");
         await Press("Импортировать");
         await WaitFor(() => Active() == window && manager.CurrentProject?.Name == "Infrastructure");
+        var picker = Field<Button>("Выбор проекта");
+        var projects = (MenuFlyout)picker.Flyout;
+        projects.ShowAt(picker);
+        await Task.Delay(170);
+        var query = (TextBox)((MenuItem)projects.Items[0]).Header;
+        query.Text = "STRUCT";
+        await Idle();
+        if (!query.IsFocused || !projects.IsOpen ||
+            projects.Items.OfType<MenuItem>().Single(m => AutomationProperties.GetName(m) == "Без проекта").IsVisible ||
+            !projects.Items.OfType<MenuItem>().Single(m => AutomationProperties.GetName(m) == "Infrastructure").IsVisible)
+            throw new Exception("Sidebar project search");
+        projects.Hide();
+        await Idle();
         var table = Field<ListBox>("Записи");
         if (table.ItemCount != 4) throw new Exception("Incorrect imported table");
         table.SelectedItem = table.Items.OfType<ListBoxItem>().Single(i => i.Tag is SecretTitle { Name: "Bookmark" });
@@ -131,6 +182,19 @@ internal static class FolderWindowTests
         await Press("Закрыть карточку");
         await Press("Импорт");
         Field<ComboBox>("Куда импортировать").SelectedIndex = 1;
+        var destination = Field<ComboBox>("Проект назначения");
+        destination.IsDropDownOpen = true;
+        await Task.Delay(120);
+        var popup = destination.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Popup>().Single(p => p.IsOpen);
+        var projectQuery = popup.Child.GetVisualDescendants().OfType<TextBox>().Single();
+        projectQuery.Text = "MISS";
+        await Idle();
+        if (destination.ContainerFromIndex(0).IsVisible || !projectQuery.IsFocused) throw new Exception("Project dropdown search");
+        projectQuery.Text = "sTRUct";
+        await Idle();
+        if (!destination.ContainerFromIndex(0).IsVisible) throw new Exception("Project dropdown search match");
+        destination.IsDropDownOpen = false;
+        await Idle();
         if (Field<ComboBox>("Проект назначения").SelectedItem is not StudioProject { Name: "Infrastructure" })
             throw new Exception("Current destination was not preselected");
         async Task PreviewAgain()

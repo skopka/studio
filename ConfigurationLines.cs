@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Automation;
 using Avalonia.Controls.Presenters;
 using Avalonia.Media;
+using Avalonia.Input;
 using Avalonia.Media.TextFormatting;
 using Avalonia.VisualTree;
 
@@ -55,6 +56,92 @@ internal sealed class ConfigurationLines : Grid
         }
     }
 
+    private readonly Dictionary<int, SourceFold> foldable = [];
+    private readonly HashSet<int> collapsed = [];
+    private readonly List<int> lineNumbers = [];
+    private string source;
+    private List<int> originalStarts;
+
+    internal void SetDocument(Configuration? document)
+    {
+        var retained = collapsed.Select(line => foldable[line]).ToArray();
+        foldable.Clear();
+        if (document != null)
+            foreach (var range in document.FoldRanges()) foldable.Add(range.Line, range);
+        foreach (var old in retained)
+            if (foldable.GetValueOrDefault(old.Line) != old) collapsed.Remove(old.Line);
+        if (collapsed.Count != retained.Length) RenderFolds();
+        numbers.InvalidateVisual();
+    }
+
+    // Only keep ranges entirely outside the changed slice. The next parse
+    // verifies that each retained range still describes a complete node.
+    private void SourceChanged()
+    {
+        var previous = source;
+        source = input.Text ?? "";
+        originalStarts = Configuration.SourceLines(source);
+        if (collapsed.Count == 0) { foldable.Clear(); return; }
+        int prefix = previous.AsSpan().CommonPrefixLength(source);
+        int suffix = 0;
+        while (suffix < Math.Min(previous.Length, source.Length) - prefix &&
+            previous[^(suffix + 1)] == source[^(suffix + 1)]) suffix++;
+        var retained = collapsed.Select(line => foldable[line]).ToArray();
+        foldable.Clear();
+        collapsed.Clear();
+        foreach (var f in retained)
+        {
+            if (f.End > prefix && f.Start < previous.Length - suffix) continue;
+            int shift = f.End <= prefix ? 0 : source.Length - previous.Length;
+            int start = f.Start + shift;
+            int i = originalStarts.BinarySearch(start);
+            int line = i < 0 ? ~i - 1 : i;
+            if (foldable.TryAdd(line, new SourceFold(line, start, f.End + shift))) collapsed.Add(line);
+        }
+        RenderFolds();
+    }
+
+    private void RenderFolds()
+    {
+        var visible = new List<SourceFold>();
+        foreach (var line in collapsed.Order())
+        {
+            var f = foldable[line];
+            if (visible.Count == 0 || f.Start >= visible[^1].End) visible.Add(f);
+        }
+        input.SetValue(SourcePresenter.FoldsProperty, visible.ToArray());
+        numbers.InvalidateVisual();
+    }
+
+    internal void Reveal(int offset)
+    {
+        if (collapsed.RemoveWhere(line => foldable[line].Start <= offset && offset < foldable[line].End) > 0)
+            RenderFolds();
+    }
+
+    internal void ToggleFold(int line)
+    {
+        if (!foldable.TryGetValue(line, out var f)) return;
+        if (!collapsed.Remove(line))
+        {
+            if (input.CaretIndex > f.Start && input.CaretIndex < f.End)
+                input.CaretIndex = f.Start;
+            input.ClearSelection();
+            collapsed.Add(line);
+        }
+        RenderFolds();
+    }
+
+    private int? HitFold(Point p)
+    {
+        if (p.X < Bounds.Width - 19) return null;
+        int i = offsets.BinarySearch(p.Y - lastTop);
+        if (i < 0) i = ~i - 1;
+        if (i < 0 || p.Y - lastTop - offsets[i] > 17) return null;
+        int line = lineNumbers[i];
+        return foldable.ContainsKey(line) ? line : null;
+    }
+
     private readonly Numbers numbers;
     private readonly TextBox input;
     private TextPresenter? presenter;
@@ -91,7 +178,8 @@ internal sealed class ConfigurationLines : Grid
     private void UpdateCaret()
     {
         var index = starts.BinarySearch(input.CaretIndex);
-        var line = index < 0 ? ~index : index + 1;
+        var i = index < 0 ? ~index - 1 : index;
+        var line = i < 0 ? 1 : lineNumbers[i] + 1;
         if (line == CurrentLine) return;
         CurrentLine = line;
         numbers.InvalidateVisual();
@@ -111,7 +199,28 @@ internal sealed class ConfigurationLines : Grid
         {
             if (e.Property == TextBox.CaretIndexProperty) UpdateCaret();
         };
-        Width = 48;
+        Width = 62;
+        Background = Brushes.Transparent;
+        source = input.Text ?? "";
+        originalStarts = Configuration.SourceLines(source);
+        input.TextChanging += (_, _) => SourceChanged();
+        input.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (collapsed.Count == 0 || input.SelectionStart != input.SelectionEnd ||
+                e.Key is not (Key.Delete or Key.Back)) return;
+            int edge = input.CaretIndex - (e.Key == Key.Back ? 1 : 0);
+            if (!collapsed.Any(i => foldable[i].Start <= edge && edge < foldable[i].End)) return;
+            Reveal(edge);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || HitFold(e.GetPosition(this)) is not int line) return;
+            ToggleFold(line);
+            e.Handled = true;
+        };
+        var hand = new Cursor(StandardCursorType.Hand);
+        PointerMoved += (_, e) => Cursor = HitFold(e.GetPosition(this)) != null ? hand : null;
         AttachedToVisualTree += (_, _) => input.LayoutUpdated += Update;
         DetachedFromVisualTree += (_, _) => input.LayoutUpdated -= Update;
     }
@@ -132,6 +241,7 @@ internal sealed class ConfigurationLines : Grid
             lastLayout = layout;
             offsets.Clear();
             starts.Clear();
+            lineNumbers.Clear();
             double y = 0;
             bool start = true;
             foreach (var line in layout.TextLines)
@@ -140,11 +250,13 @@ internal sealed class ConfigurationLines : Grid
                 {
                     offsets.Add(y);
                     starts.Add(line.FirstTextSourceIndex);
+                    int n = originalStarts.BinarySearch(line.FirstTextSourceIndex);
+                    lineNumbers.Add(n < 0 ? ~n - 1 : n);
                 }
                 y += line.Height;
                 start = line.NewLineLength > 0;
             }
-            Width = Math.Max(48, 26 + 8 * offsets.Count.ToString(CultureInfo.InvariantCulture).Length);
+            Width = Math.Max(62, 41 + 8 * originalStarts.Count.ToString(CultureInfo.InvariantCulture).Length);
             UpdateCaret();
         }
         PositionMarker();
@@ -162,9 +274,25 @@ internal sealed class ConfigurationLines : Grid
         {
             double top = offsets[index] + lastTop;
             if (top >= Bounds.Height) break;
-            var number = new FormattedText((index + 1).ToString(CultureInfo.InvariantCulture),
-                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, input.FontSize, index + 1 == CurrentLine ? accent : brush);
-            context.DrawText(number, new Point(Bounds.Width - number.Width - 7, top));
+            int line = lineNumbers[index];
+            if (foldable.ContainsKey(line))
+            {
+                var pen = new Pen(collapsed.Contains(line) ? accent : brush, 1.6);
+                double x = Bounds.Width - 10, y = top + 8;
+                if (collapsed.Contains(line))
+                {
+                    context.DrawLine(pen, new(x - 2, y - 4), new(x + 2, y));
+                    context.DrawLine(pen, new(x + 2, y), new(x - 2, y + 4));
+                }
+                else
+                {
+                    context.DrawLine(pen, new(x - 4, y - 2), new(x, y + 2));
+                    context.DrawLine(pen, new(x, y + 2), new(x + 4, y - 2));
+                }
+            }
+            var number = new FormattedText((line + 1).ToString(CultureInfo.InvariantCulture),
+                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, input.FontSize, line + 1 == CurrentLine ? accent : brush);
+            context.DrawText(number, new Point(Bounds.Width - number.Width - 22, top));
         }
     }
 }

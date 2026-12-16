@@ -121,29 +121,41 @@ internal sealed partial class StudioWindow
         heading.VerticalAlignment = VerticalAlignment.Center;
         panel.Children.Add(Pair(heading, CloseCardButton(close), "*,Auto"));
         var info = current == null ? new SecretDetails() : manager.Details(current.Id);
-        var project = ProjectChoice([new StudioProject(Guid.Empty, Ui.Text("Без проекта"), Color: "#94A3B8"),
-            ..manager.Projects], projectName);
+        var projects = manager.Projects.ToDictionary(p => p.Id);
+        var selectedProjects = projects.Values.Where(p => current == null ? p.Named(projectName) : p.Entries.Contains(current.Id))
+            .Select(p => p.Id).ToHashSet();
+        var originalProjects = selectedProjects.ToHashSet();
         var folderIndex = new FolderIndex(manager.Folders);
-        var folder = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        AutomationProperties.SetName(folder, Ui.Text("Папка"));
-        var folderRow = Labeled(Ui.Text("Папка"), folder);
-        var rememberedFolders = new Dictionary<Guid, Guid>();
-        Guid currentProjectId = (project.SelectedItem as StudioProject)?.Id ?? Guid.Empty;
-        void UpdateFolders(bool initial = false)
+        var folderRow = new StackPanel { Spacing = 8 };
+        var folders = new Dictionary<Guid, ComboBox>();
+        Guid OriginalFolder(Guid id) => current != null ? folderIndex.FolderFor(id, current.Id) ?? Guid.Empty :
+            projects[id].Named(projectName) ? initialFolder ?? Guid.Empty : Guid.Empty;
+        Guid Folder(Guid id) => (folders[id].SelectedItem as FolderChoice)?.Id ?? Guid.Empty;
+        void UpdateFolders()
         {
-            var projectId = (project.SelectedItem as StudioProject)?.Id ?? Guid.Empty;
-            if (!initial) rememberedFolders[currentProjectId] = (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty;
-            currentProjectId = projectId;
-            var options = FolderChoices(folderIndex, projectId);
-            folder.ItemsSource = options;
-            var existing = initial ? (current != null ? folderIndex.FolderFor(projectId, current.Id) : initialFolder)
-                : rememberedFolders.GetValueOrDefault(projectId, current != null ? folderIndex.FolderFor(projectId, current.Id) ?? Guid.Empty : Guid.Empty);
-            folder.SelectedItem = options.FirstOrDefault(f => f.Id == existing) ?? options[0];
-            folderRow.IsVisible = projectId != Guid.Empty;
+            folderRow.Children.Clear();
+            folderRow.IsVisible = selectedProjects.Count > 0;
+            foreach (var id in selectedProjects)
+            {
+                if (!folders.TryGetValue(id, out var folder))
+                {
+                    var options = FolderChoices(folderIndex, id);
+                    folder = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = options,
+                        SelectedItem = options.FirstOrDefault(f => f.Id == OriginalFolder(id)) ?? options[0] };
+                    folders.Add(id, folder);
+                }
+                var label = Ui.Text("Папка");
+                if (selectedProjects.Count > 1) label += " · " + projects[id].Name;
+                AutomationProperties.SetName(folder, label);
+                folderRow.Children.Add(Pair(ColorDot(projects[id].Color), Label(label), "Auto,*"));
+                folderRow.Children.Add(folder);
+            }
         }
-        UpdateFolders(true);
-        project.SelectionChanged += (_, _) => UpdateFolders();
-        var originalFolder = (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty;
+        var project = MultiFilter(Ui.Text("Проекты"), Ui.Text("Без проекта"), Ui.Text("Проекты"),
+            projects.Keys, selectedProjects, id => projects[id].Name,
+            id => Pair(ColorDot(projects[id].Color), Label(projects[id].Name), "Auto,*"),
+            UpdateFolders, Ui.Text("Найти проект"));
+        UpdateFolders();
         var name = new TextBox { Text = current?.Name ?? key?.FileName, Watermark = Ui.Text("Название записи") };
         var favorite = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Bottom, IsChecked = info.Favorite };
         var login = new TextBox { Text = info.Login };
@@ -238,11 +250,11 @@ internal sealed partial class StudioWindow
         secret.MinHeight = type is SecretKind.Ssh or SecretKind.Note ? 88 : 34;
         secretLabel.Text = ValueName(type);
         AutomationProperties.SetName(secret, secretLabel.Text);
-        int originalProject = project.SelectedIndex;
         TextBox[] inputs = [name, login, service, purpose, scopes, algorithm, publicKey, expires, note,
             secret, passphrase, privateNote];
         var initial = inputs.Select(box => box.Text ?? "").ToArray();
-        hasChanges = () => readTags() != originalTags || project.SelectedIndex != originalProject || (folder.SelectedItem as FolderChoice)?.Id != originalFolder ||
+        hasChanges = () => readTags() != originalTags || !selectedProjects.SetEquals(originalProjects) ||
+            selectedProjects.Any(id => Folder(id) != OriginalFolder(id)) ||
             favorite.IsChecked != info.Favorite || clearNote.IsChecked == true || clearPhrase.IsChecked == true ||
             inputs.Where((box, i) => (box.Text ?? "") != initial[i]).Any();
         if (key != null)
@@ -303,7 +315,9 @@ internal sealed partial class StudioWindow
                     throw new InvalidOperationException(Ui.Text("Укажите дату в формате ГГГГ-ММ-ДД."));
                 expiry = date;
             }
-            var title = new SecretTitle(current?.Id ?? Guid.Empty, project.SelectedItem is StudioProject chosen && chosen.Id != Guid.Empty ? chosen.Name : "", name.Text ?? "", type);
+            var chosen = selectedProjects.Select(id => projects[id]).ToArray();
+            var primary = chosen.FirstOrDefault(p => p.Named(projectName)) ?? chosen.FirstOrDefault();
+            var title = new SecretTitle(current?.Id ?? Guid.Empty, primary?.Name ?? "", name.Text ?? "", type);
             string Input(TextBox box, SecretField field, bool clear = false)
             {
                 if (clear) return "";
@@ -327,9 +341,9 @@ internal sealed partial class StudioWindow
                 PrivateNote = Input(privateNote, SecretField.PrivateNote, clearNote.IsChecked == true)
             };
             Guid[] links = current != null ? manager.Related(current.Id) : parent == null ? [] : [parent.Id];
-            return manager.SaveEntry(entry, links, newAsChild, folderId: (folder.SelectedItem as FolderChoice)?.Id ?? Guid.Empty);
+            return manager.SaveEntry(entry, links, newAsChild, locations: selectedProjects.ToDictionary(id => id, Folder));
         }
-        Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проект"), project), folderRow,
+        Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проекты"), project), folderRow,
             Labeled(Ui.Text("Действует до"), expires), tags,
             Labeled(Ui.Text("Заметка"), note), Labeled(Ui.Text("Защищённая заметка"), privateNote), clearNote,
             Row(LocalAction(Ui.Text(parent == null ? "Сохранить запись" : "Сохранить и связать"), Save, "accent"),

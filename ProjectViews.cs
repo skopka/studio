@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -45,6 +47,15 @@ internal sealed partial class StudioWindow
         projectRow.Children.Add(projectArrow);
         projectPicker.Content = projectRow;
         projectPicker.Flyout = projectMenu;
+        projectMenu.Opened += (_, _) =>
+        {
+            if (projectMenu.Items.FirstOrDefault() is MenuItem { Header: TextBox query })
+                Dispatcher.UIThread.Post(() => { if (projectMenu.IsOpen) query.Focus(); }, DispatcherPriority.Loaded);
+        };
+        projectMenu.Closed += (_, _) =>
+        {
+            if (projectMenu.Items.FirstOrDefault() is MenuItem { Header: TextBox query }) query.Clear();
+        };
         projectPicker.VerticalContentAlignment = VerticalAlignment.Center;
         projectPicker.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
     }
@@ -73,6 +84,13 @@ internal sealed partial class StudioWindow
         projectCaption.Text = active?.Name ?? Ui.Text("Все проекты");
         projectDot.Background = Brush.Parse(active?.Color ?? "#43B79B");
         ToolTip.SetTip(projectPicker, $"{Ui.Text("Выбор проекта")} · {projectCaption.Text}");
+        var rows = new List<(string, Control)>();
+        if (projects.Length > 0)
+        {
+            var query = ProjectSearch(rows);
+            query.Width = 292;
+            projectMenu.Items.Add(new MenuItem { Header = query, StaysOpenOnClick = true });
+        }
         void Add(string header, Func<Task> action, bool selected = false, string? color = null, StudioProject? project = null, bool keepsPage = false)
         {
             var item = new MenuItem { Header = header };
@@ -119,6 +137,7 @@ internal sealed partial class StudioWindow
                 else await RunNavigation(action);
             };
             projectMenu.Items.Add(item);
+            if (color != null) rows.Add((header, item));
         }
         async Task Select(Guid? id)
         {
@@ -161,6 +180,8 @@ internal sealed partial class StudioWindow
         body.Children.Add(Row(Action(Ui.Text("Создать проект"), () => EditProject(null), "accent"),
             LocalAction(Ui.Text("Все проекты"), () => SwitchProject(null))));
         if (projects.Length == 0) body.Children.Add(Label(Ui.Text("Создайте проект, чтобы объединить записи и файлы SOPS.")));
+        var rows = new List<(string, Control)>();
+        if (projects.Length > 0) body.Children.Add(ProjectSearch(rows));
         foreach (var project in projects)
         {
             var heading = Label(project.Name, 20);
@@ -173,6 +194,7 @@ internal sealed partial class StudioWindow
                         () => SwitchProject(project.Id), project.Id == active?.Id ? "accent" : null),
                     Action(Ui.Text("Изменить"), () => EditProject(project)),
                     Action(Ui.Text("Удалить"), () => RemoveProject(project))));
+            rows.Add((project.Name, body.Children[^1]));
         }
     }
 
@@ -235,9 +257,66 @@ internal sealed partial class StudioWindow
         finally { pinDialog = null; SetStatus(""); }
     }
 
+    private static TextBox ProjectSearch(IEnumerable<(string Name, Control Row)> rows)
+    {
+        var query = new TextBox { Watermark = Ui.Text("Найти проект") };
+        AutomationProperties.SetName(query, query.Watermark);
+        query.TextChanged += (_, _) =>
+        {
+            var term = query.Text?.Trim() ?? "";
+            foreach (var (name, row) in rows)
+                row.IsVisible = name.Contains(term, StringComparison.OrdinalIgnoreCase);
+        };
+        return query;
+    }
+
+    // Filter the popup rows only. Changing ItemsSource would also change the selected
+    // project (and the folder or age key that depends on it) while the user is typing.
+    private sealed class ProjectComboBox : ComboBox
+    {
+        private TextBox? search;
+        public ProjectComboBox()
+        {
+            ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel());
+            DropDownOpened += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (IsDropDownOpen) search?.Focus();
+            }, DispatcherPriority.Loaded);
+            DropDownClosed += (_, _) => search?.Clear();
+        }
+
+        protected override Type StyleKeyOverride => typeof(ComboBox);
+        protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
+        {
+            base.OnApplyTemplate(e);
+            if (e.NameScope.Find<Popup>("PART_Popup") is not { Child: { } content } popup) return;
+            IEnumerable<(string, Control)> Rows()
+            {
+                for (int i = 0; i < ItemCount; i++)
+                    if (Items[i] is StudioProject p && ContainerFromIndex(i) is { } row)
+                        yield return (p.Name, row);
+            }
+            search = ProjectSearch(Rows());
+            search.Margin = new Thickness(4);
+            search.KeyDown += (_, args) =>
+            {
+                if (args.Key is not (Key.Enter or Key.Down)) return;
+                if (Rows().FirstOrDefault(r => r.Item2.IsVisible).Item2 is { } first)
+                {
+                    if (args.Key == Key.Down) first.Focus();
+                    else { SelectedIndex = IndexFromContainer(first); IsDropDownOpen = false; }
+                }
+                args.Handled = true;
+            };
+            DockPanel.SetDock(search, Dock.Top);
+            popup.Child = null;
+            popup.Child = new DockPanel { Background = Background, Children = { search, content } };
+        }
+    }
+
     private static ComboBox ProjectChoice(StudioProject[] options, string selected)
     {
-        var picker = new ComboBox
+        var picker = new ProjectComboBox
         {
             ItemsSource = options, SelectedItem = options.FirstOrDefault(p => p.Named(selected)) ?? options.FirstOrDefault(), HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemTemplate = new FuncDataTemplate<StudioProject>((item, _) =>

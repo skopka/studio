@@ -2,11 +2,11 @@
 
 Skopka Studio — настольный инструмент для работы с секретами, SSH-ключами и конфигурациями на C#, .NET 10 и Avalonia. Храните рабочие записи в локальном зашифрованном контейнере, сопоставляйте ключи с SSH-агентом и редактируйте JSON, JSON5, YAML, .env и INI как текст или дерево.
 
-## Вторая бета
+## Шестая бета
 
 [Руководство по бета-версии](https://studio.skopka.ru/docs/) · [Быстрый старт](https://studio.skopka.ru/docs/start/) · [Контейнер и перенос](https://studio.skopka.ru/docs/vault/) · [SOPS](https://studio.skopka.ru/docs/sops/) · [English documentation](https://studio.skopka.ru/en/docs/)
 
-[Скачать 0.1.0-beta.2](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.2) · [Установка и обновление](docs/distribution.md) · [Проверка подписи Windows](security/README.md)
+[Скачать 0.1.0-beta.6](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.6) · [Установка и обновление](docs/distribution.md) · [Проверка подписи Windows](security/README.md)
 
 Это предварительная версия. Начните с тестовых данных и храните независимые резервные копии важных секретов. В публичных отчётах об ошибках не прикладывайте ключи, содержимое конфигураций, контейнеры и скриншоты с личными данными.
 

@@ -130,6 +130,9 @@ public sealed class SourcePresenter : TextPresenter
     internal static readonly AttachedProperty<string?> SyntaxProperty =
         AvaloniaProperty.RegisterAttached<SourcePresenter, Control, string?>("Syntax", inherits: true);
 
+    internal static readonly AttachedProperty<SourceFold[]?> FoldsProperty =
+        AvaloniaProperty.RegisterAttached<SourcePresenter, Control, SourceFold[]?>("Folds", inherits: true);
+
     public SourcePresenter()
     {
         ActualThemeVariantChanged += (_, _) => InvalidateTextLayout();
@@ -138,7 +141,7 @@ public sealed class SourcePresenter : TextPresenter
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == SyntaxProperty) InvalidateTextLayout();
+        if (change.Property == SyntaxProperty || change.Property == FoldsProperty) InvalidateTextLayout();
     }
 
     protected override TextLayout CreateTextLayout()
@@ -146,7 +149,12 @@ public sealed class SourcePresenter : TextPresenter
         var layout = base.CreateTextLayout();
         if (Text is not { Length: > 0 and <= 2_000_000 } text || !string.IsNullOrEmpty(PreeditText)) return layout;
         var tokens = ConfigurationSyntax.Scan(text, GetValue(SyntaxProperty));
-        if (tokens.Count is 0 or > 30000) return layout;
+        var folds = GetValue(FoldsProperty);
+        if (tokens.Count is 0 or > 30000)
+        {
+            if (folds is not { Length: > 0 }) return layout;
+            tokens = [];
+        }
 
         var face = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var styles = Enum.GetValues<Ink>().Select(ink => new GenericTextRunProperties(face, FontSize,
@@ -170,6 +178,13 @@ public sealed class SourcePresenter : TextPresenter
             int index = spans.FindIndex(s => s.Start >= b);
             spans.Insert(index < 0 ? spans.Count : index,
                 new(a, b-a, new GenericTextRunProperties(face, FontSize, foregroundBrush: SelectionForegroundBrush)));
+        }
+        if (folds is { Length: > 0 } && folds[^1].End <= text.Length)
+        {
+            var normal = new GenericTextRunProperties(face, FontSize, foregroundBrush: Foreground);
+            var source = new FoldedSource(text, normal, spans, folds, this.FindResource("AccentInk") as IBrush ?? Brushes.Teal);
+            var paragraph = new GenericTextParagraphProperties(normal, TextAlignment, TextWrapping, LineHeight, LetterSpacing);
+            using (layout) return new TextLayout(source, paragraph, TextTrimming.None, layout.MaxWidth, layout.MaxHeight, 0);
         }
         using (layout)
             return new TextLayout(text, face, FontSize, Foreground, TextAlignment, TextWrapping,

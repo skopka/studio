@@ -251,9 +251,44 @@ internal static class FolderTests
         Console.WriteLine("PASS: optional KeePass field updates, selective clearing, history, metadata, bindings and rollback");
     }
 
+    private static void CheckProjectLocations(string dir)
+    {
+        using var manager = new SecretManager(Path.Combine(dir, "vault.bin"));
+        manager.Create(Password);
+        var a = manager.SaveProject(new StudioProject(Guid.Empty, "A"));
+        var b = manager.SaveProject(new StudioProject(Guid.Empty, "B"));
+        var af = manager.SaveFolder(a.Id, null, "A folder");
+        var bf = manager.SaveFolder(b.Id, null, "B folder");
+        var title = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, a.Name, "test"), "value"), [],
+            locations: new Dictionary<Guid, Guid> { [a.Id] = af.Id, [b.Id] = bf.Id });
+        manager.Lock();
+        manager.Unlock(Password);
+        var index = new FolderIndex(manager.Folders);
+        if (manager.AllTitles.Length != 1 || manager.Projects.Any(p => !p.Entries.Contains(title.Id)) ||
+            index.FolderFor(a.Id, title.Id) != af.Id || index.FolderFor(b.Id, title.Id) != bf.Id)
+            throw new Exception("Shared entry lost its folders");
+        manager.AddSecret(b.Name, "duplicate", "other value");
+        Reject(() => manager.SaveEntry(new ProjectSecret(title with { Name = "duplicate" }, "changed"), [],
+            locations: new Dictionary<Guid, Guid> { [a.Id] = af.Id, [b.Id] = Guid.Empty }));
+        Reject(() => manager.SaveEntry(new ProjectSecret(title, "changed"), [],
+            locations: new Dictionary<Guid, Guid> { [a.Id] = bf.Id }));
+        if (manager.ReadValue(title.Id) != "value") throw new Exception("Invalid membership changed value");
+        manager.SaveEntry(new ProjectSecret(title with { Project = b.Name }, "value"), [],
+            locations: new Dictionary<Guid, Guid> { [b.Id] = bf.Id });
+        if (manager.Folders.Single(f => f.Id == af.Id).Entries.Length != 0 ||
+            manager.AllTitles.Single(t => t.Id == title.Id).Project != b.Name)
+            throw new Exception("Removing primary project");
+        manager.SaveEntry(new ProjectSecret(title with { Project = "" }, "value"), [],
+            locations: new Dictionary<Guid, Guid>());
+        if (manager.Projects.Any(p => p.Entries.Contains(title.Id)) || manager.ReadValue(title.Id) != "value")
+            throw new Exception("Clearing memberships lost the entry");
+        Console.WriteLine("PASS: multi-project entry, per-project folders, validation, remove and clear");
+    }
+
     private static void Check(string dir)
     {
         CheckFieldUpdates(dir);
+        CheckProjectLocations(Directory.CreateDirectory(Path.Combine(dir, "locations")).FullName);
         using var m = new SecretManager(Path.Combine(dir, "vault.bin"));
         m.Create("sample master password");
         var project = m.SaveProject(new StudioProject(Guid.Empty, "Personal"));

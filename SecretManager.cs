@@ -81,7 +81,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
         Regex.IsMatch(key, @"\AAGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}\z");
 
     public SecretTitle SaveEntry(ProjectSecret entry, IEnumerable<Guid> related, bool newAsChild = true, bool restoring = false,
-        Guid? folderId = null)
+        Guid? folderId = null, IReadOnlyDictionary<Guid, Guid>? locations = null)
     {
         var library = Session.Library;
         var title = entry.Title with { Name = entry.Title.Name.Trim(), Project = entry.Title.Project.Trim() };
@@ -94,7 +94,28 @@ internal sealed partial class SecretManager(string path) : IDisposable
         var project = library.Projects.FirstOrDefault(p => p.Named(title.Project));
         if (project == null && StudioProject.IsReserved(title.Project))
             throw new InvalidOperationException(Ui.Text("Это название используется системным фильтром."));
-        if (existing == null || existing.Title.Name != title.Name || existing.Title.Project != title.Project)
+        if (locations != null)
+        {
+            if (locations.Count == 0 ? title.Project.Length != 0 : project == null || !locations.ContainsKey(project.Id))
+                throw new InvalidOperationException(Ui.Text("Проект не найден."));
+            var index = new FolderIndex(library.Folders);
+            var byId = library.Projects.ToDictionary(p => p.Id);
+            foreach (var (id, folder) in locations)
+            {
+                if (!byId.TryGetValue(id, out var member))
+                    throw new InvalidOperationException(Ui.Text("Проект не найден."));
+                Guid? target = folder == Guid.Empty ? null : folder;
+                if (existing?.Title.Name == title.Name && member.Entries.Contains(title.Id) &&
+                    index.FolderFor(id, title.Id) == target) continue;
+                if (library.Secrets.Any(e => e.Title.Id != title.Id &&
+                    e.Title.Name.Equals(title.Name, StringComparison.OrdinalIgnoreCase) &&
+                    member.Entries.Contains(e.Title.Id) && index.FolderFor(id, e.Title.Id) == target))
+                    throw new InvalidOperationException(member.Name + " · " + Ui.Text(target == null
+                        ? "В проекте уже есть запись с таким названием." : "В папке уже есть запись с таким названием."));
+            }
+        }
+        if ((locations == null || locations.Count == 0) &&
+            (existing == null || existing.Title.Name != title.Name || existing.Title.Project != title.Project))
         {
             var index = new FolderIndex(library.Folders);
             var target = folderId == Guid.Empty ? null : folderId ?? index.FolderFor(project?.Id ?? Guid.Empty, title.Id);
@@ -121,12 +142,22 @@ internal sealed partial class SecretManager(string path) : IDisposable
             if (title.Kind != existing.Title.Kind) throw new InvalidOperationException(Ui.Text("Недопустимый тип записи."));
             entry = SecretRevision.Track(existing, entry, now, restoring);
         }
-        var updated = library.AssignPrimary(title, existing?.Title.Project) with
+        var updated = (locations == null ? library.AssignPrimary(title, existing?.Title.Project) : library) with
         {
             Secrets = [..library.Secrets.Where(e => e.Title.Id != title.Id), entry],
             Links = ReplaceLinks(library, title.Id, related, existing == null && newAsChild)
         };
-        if (folderId.HasValue && (folderId != Guid.Empty || title.Project.Length > 0))
+        if (locations != null)
+        {
+            // Memberships and folder placements belong to the same encrypted save as the entry.
+            var projects = library.Projects.Select(p => locations.ContainsKey(p.Id) == p.Entries.Contains(title.Id) ? p :
+                p with { Entries = locations.ContainsKey(p.Id) ? [..p.Entries, title.Id] :
+                    p.Entries.Where(id => id != title.Id).ToArray() }).ToArray();
+            updated = updated.WithProjects(projects);
+            foreach (var (id, folder) in locations)
+                updated = updated.Place(title.Id, id, folder);
+        }
+        else if (folderId.HasValue && (folderId != Guid.Empty || title.Project.Length > 0))
         {
             var destination = updated.Projects.FirstOrDefault(p => p.Named(title.Project))
                 ?? throw new InvalidOperationException(Ui.Text("Проверьте проект и папку записи."));

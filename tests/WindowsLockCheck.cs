@@ -1315,7 +1315,7 @@ public sealed class WindowsLockCheck : Application
                 if (Field<TextBox>("Токен / API-ключ").Text?.Length != 64) throw new Exception("Inline token generation failed");
                 Click("Отмена"); await Idle(); Click("Да"); await Idle();
                 await NewEntry("Логин и пароль");
-                Field<ComboBox>("Проект").SelectedIndex = 1;
+                await ChooseFilter("Проекты", "Work");
                 Field<TextBox>("Название записи").Text = "GitLab";
                 Field<TextBox>("Логин").Text = "developer";
                 Inline("Пароль", "Генератор паролей"); await Idle();
@@ -1429,9 +1429,9 @@ public sealed class WindowsLockCheck : Application
                 Console.WriteLine("PASS: generator, fixed mask, reveal, row menu and delete cancellation");
                 await NewEntry("SSH-ключ", "Сгенерировать · Ed25519", true);
                 Preview("ssh-editor");
-                if (Field<ComboBox>("Проект").SelectedIndex != 0)
+                if (!Field<Button>("Проекты").GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Без проекта"))
                     throw new Exception("New entry should default to no project");
-                Field<ComboBox>("Проект").SelectedIndex = 1;
+                await ChooseFilter("Проекты", "Work");
                 if (manager.Details(manager.AllTitles.Single().Id).Tags != "prod, DevOps, api")
                     throw new Exception("Tag input, removal or normalization failed");
                 Field<TextBox>("Название записи").Text = "Laptop";
@@ -1719,6 +1719,30 @@ public sealed class WindowsLockCheck : Application
                     }
                 }
                 CheckSharedProject("Work", "Subset");
+                var sharedList = Field<ListBox>("Записи");
+                sharedList.SelectedItem = sharedList.Items.OfType<ListBoxItem>().Single(i => i.Tag is SecretTitle t && t.Id == loginId);
+                await Idle();
+                Navigate("Изменить"); await Idle();
+                var membershipsButton = Field<Button>("Проекты");
+                var membershipsPopup = (Flyout)membershipsButton.Flyout!;
+                membershipsPopup.ShowAt(membershipsButton); await Idle();
+                var choices = (Control)membershipsPopup.Content!;
+                var checks = choices.GetVisualDescendants().OfType<CheckBox>().ToArray();
+                var membershipSearch = choices.GetVisualDescendants().OfType<TextBox>().Single();
+                membershipSearch.Text = "bSe"; await Idle();
+                if (checks.Count(c => c.IsChecked == true) != 2 || checks.Count(c => c.IsVisible) != 1)
+                    throw new Exception("Project lookup lost a checked membership");
+                checks.Single(c => c.IsVisible).IsChecked = false;
+                membershipsPopup.Hide(); await Idle();
+                Click("Сохранить запись"); await Idle();
+                if (manager.Projects.Count(p => p.Entries.Contains(loginId)) != 1) throw new Exception("Remove secondary project");
+                Navigate("Изменить"); await Idle();
+                await ChooseFilter("Проекты", "Subset");
+                Preview("multi-project");
+                Click("Сохранить запись"); await Idle();
+                Navigate("Закрыть карточку"); await Idle();
+                CheckSharedProject("Work", "Subset");
+                Console.WriteLine("PASS: search and update shared projects from secret editor");
                 var filteredRows = Field<ListBox>("Записи");
                 await ChooseFilter("Фильтр по проекту", "Subset");
                 if (filteredRows.ItemCount != 1) throw new Exception("Secondary project membership not found");
@@ -1803,7 +1827,8 @@ public sealed class WindowsLockCheck : Application
                 if (manager.CurrentProject?.Color != "#5595E8") throw new Exception("Project creation failed");
                 Navigate("Мои секреты"); await Idle();
                 await NewEntry("Токен / API-ключ");
-                if (Field<ComboBox>("Проект").SelectedItem is not StudioProject {Name: "Team"}) throw new Exception("Project not preselected");
+                if (!Field<Button>("Проекты").GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Team"))
+                    throw new Exception("Project not preselected");
                 Field<TextBox>("Название записи").Text = "Temporary";
                 Field<TextBox>("Название записи").Text = "";
                 Click("Отмена"); await Idle();

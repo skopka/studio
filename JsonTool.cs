@@ -908,6 +908,7 @@ internal sealed partial class StudioWindow
         }
         void Highlight(int start, int end)
         {
+            lines.Reveal(start);
             input.CaretIndex = start;
             input.SelectionStart = start;
             input.SelectionEnd = end;
@@ -1055,7 +1056,7 @@ internal sealed partial class StudioWindow
             if (node.Shape != 0)
             {
                 lines.SetRange(node.Start, node.End);
-                if (!updatingTree) { input.CaretIndex = node.Start; input.ClearSelection(); }
+                if (!updatingTree) { lines.Reveal(node.Start); input.CaretIndex = node.Start; input.ClearSelection(); }
             }
             else
             {
@@ -1491,6 +1492,7 @@ internal sealed partial class StudioWindow
                 var parsed = await Task.Run(() => new Configuration(source, next.Token, syntax), next.Token);
                 if (next.IsCancellationRequested || source != input.Text) return;
                 document = parsed;
+                lines.SetDocument(parsed);
                 root = parsed.Root;
                 format = parsed.Format;
                 input.SetValue(SourcePresenter.SyntaxProperty, format);
@@ -1516,6 +1518,7 @@ internal sealed partial class StudioWindow
                 offset = issue.Offset;
                 var (line, col) = issue.Position(source);
                 var message = string.Format(Ui.Text("Строка {0}, столбец {1} · {2}"), line, col, issue.Message);
+                lines.SetDocument(null);
                 lines.SetError(line, message);
                 error.Content = ErrorLabel(string.Format(Ui.Text("Строка {0}, столбец {1}"), line, col), 13);
                 ToolTip.SetTip(error, message);

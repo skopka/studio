@@ -157,11 +157,12 @@ internal sealed partial class StudioWindow
             VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9, 4) };
         AutomationProperties.SetName(button, label);
         var search = new TextBox { Watermark = searchHint, IsVisible = searchHint != null };
+        if (searchHint != null) AutomationProperties.SetName(search, searchHint);
         var options = new StackPanel { Spacing = 3 };
         var clear = new Button { Content = Ui.Text("Сбросить"), IsEnabled = false };
         var checks = new Dictionary<T, CheckBox>(selected.Comparer);
         bool clearing = false;
-        void Refresh()
+        void Refresh(bool notify = true)
         {
             caption.Text = selected.Count switch
             {
@@ -177,7 +178,7 @@ internal sealed partial class StudioWindow
                 activeTags.Content = TagBadges(selected.Select(name), tag =>
                     checks[selected.First(t => name(t) == tag)].IsChecked = false);
             }
-            filter();
+            if (notify) filter();
         }
         foreach (var item in items)
         {
@@ -193,7 +194,7 @@ internal sealed partial class StudioWindow
             options.Children.Add(check);
         }
         button.IsEnabled = checks.Count > 0;
-        if (activeTags != null) activeTags.IsVisible = false;
+        Refresh(notify: false);
         clear.Click += (_, _) =>
         {
             clearing = true;
