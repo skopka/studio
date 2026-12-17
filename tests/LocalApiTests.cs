@@ -334,6 +334,9 @@ internal static class LocalApiTests
         manager.Unlock(master);
         Console.WriteLine("PASS: PIN before API activation, wrong PIN, cancellation, separate vault lock");
         Console.WriteLine("PASS: opt-in and one/four hour idle settings");
+#if WINDOWS
+        if (desktop.Args.Contains("--local-api")) await BrowserTests.Check(manager, Active, Click, master);
+#endif
 
         string exe = desktop.Args.Contains("--ps51") ? "powershell.exe" : "pwsh.exe";
         string setup = """

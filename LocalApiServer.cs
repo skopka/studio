@@ -13,13 +13,14 @@ using Avalonia.Threading;
 
 namespace Skopka.Studio;
 
-internal enum ApiField { Invalid, Password, Credential, Token, PublicKey, PrivateKey, Sops }
+internal enum ApiField { Invalid, Password, Credential, Token, PublicKey, PrivateKey, Sops, Browser }
 internal enum ApiPermission { Passwords, PublicKeys, PrivateKeys, Sops }
 
 // A separate selector prevents older servers from interpreting new requests as password requests.
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ApiTarget(string Kind, Guid? Id = null, string? Project = null,
-    string? Name = null, string? File = null, string? Path = null);
+    string? Name = null, string? File = null, string? Path = null, string? Origin = null, bool? Automatic = null,
+    Guid? Ticket = null);
 
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, string? Name, bool Credential, ApiTarget? Target = null)
@@ -31,12 +32,13 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
         { Kind: "publicKey" } => ApiField.PublicKey,
         { Kind: "privateKey" } => ApiField.PrivateKey,
         { Kind: "sops" } => ApiField.Sops,
+        { Kind: "browser" or "browserAccounts" or "browserSelect" } => ApiField.Browser,
         _ => ApiField.Invalid
     };
 
     internal static ApiPermission Permission(ApiField field) => field switch
     {
-        ApiField.Password or ApiField.Credential or ApiField.Token => ApiPermission.Passwords,
+        ApiField.Password or ApiField.Credential or ApiField.Token or ApiField.Browser => ApiPermission.Passwords,
         ApiField.PublicKey => ApiPermission.PublicKeys,
         ApiField.PrivateKey => ApiPermission.PrivateKeys,
         ApiField.Sops => ApiPermission.Sops,
@@ -54,6 +56,17 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
             if (Session == Guid.Empty || Field == ApiField.Invalid) return false;
             if (Target == null) return Selector(Id, Project, Name);
             if (Id != null || Project != null || Name != null || Credential) return false;
+            if (Field == ApiField.Browser)
+                return Target is { Project: null, Name: null, File: null, Path: null } &&
+                    BrowserSite.IsOrigin(Target.Origin) && Target switch
+                    {
+                        { Kind: "browserSelect", Automatic: not null, Id: Guid id, Ticket: Guid ticket } =>
+                            id != Guid.Empty && ticket != Guid.Empty,
+                        { Kind: "browserAccounts", Automatic: not null, Id: null, Ticket: null } => true,
+                        { Kind: "browser", Id: null, Ticket: null } => true,
+                        _ => false
+                    };
+            if (Target.Origin != null || Target.Automatic != null || Target.Ticket != null) return false;
             if (Field == ApiField.Sops)
                 return Target.Name == null && Text(Target.Path) && Selector(Target.Id, Target.Project, Target.File);
             return Target.File == null && Target.Path == null && Selector(Target.Id, Target.Project, Target.Name);

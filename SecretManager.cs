@@ -429,6 +429,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
 
     public void Lock()
     {
+        ClearBrowserGrants();
         CanConfigureSecrets = false;
         screenPin = null;
         ScreenLocked = false;
@@ -470,6 +471,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
 
     public void LockScreen()
     {
+        ClearBrowserGrants();
         if (ScreenLocked) return;
         var pin = studioPin.Read();
         var bound = session?.Pin;

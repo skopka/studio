@@ -11,21 +11,25 @@ internal sealed partial class Vault
     internal Guid PasswordScope => new(salt);
 
     // Keep the password out of managed strings and the JSON transport.
-    internal byte[] PasswordReply(Guid id, string login) => Read(root =>
+    internal byte[] PasswordReply(Guid id, string login, bool? browserSession = null) => Read(root =>
     {
         var entry = Entry(root, id);
-        int prefix = 8 + Encoding.Unicode.GetByteCount(login);
-        if (prefix > 65544) throw new InvalidDataException();
+        // Only browser requests with an explicit Automatic flag expect the session marker.
+        int header = browserSession.HasValue ? 12 : 8;
+        int loginBytes = Encoding.Unicode.GetByteCount(login);
+        if (loginBytes > 65536) throw new InvalidDataException();
+        int prefix = header + loginBytes;
         var buffer = new byte[prefix + 65536];
         try
         {
-            Encoding.Unicode.GetBytes(login, buffer.AsSpan(8));
+            Encoding.Unicode.GetBytes(login, buffer.AsSpan(header));
             var reader = new System.Text.Json.Utf8JsonReader(JsonMarshal.GetRawUtf8Value(entry.GetProperty("Value")));
             if (!reader.Read()) throw new InvalidDataException();
             int bytes = reader.CopyString(MemoryMarshal.Cast<byte, char>(buffer.AsSpan(prefix))) * 2;
             if (bytes == 0) throw new InvalidDataException();
             BitConverter.TryWriteBytes(buffer, bytes);
-            BitConverter.TryWriteBytes(buffer.AsSpan(4), prefix - 8);
+            BitConverter.TryWriteBytes(buffer.AsSpan(4), loginBytes);
+            if (browserSession.HasValue) BitConverter.TryWriteBytes(buffer.AsSpan(8), browserSession.Value ? 1 : 0);
             return buffer[..(prefix + bytes)];
         }
         finally { CryptographicOperations.ZeroMemory(buffer); }
@@ -212,12 +216,13 @@ internal sealed partial class StudioWindow
         localApi?.Dispose();
         localApi = null;
         grants.Clear();
+        manager.ClearBrowserGrants();
     }
 
-    private async Task<bool> ConfirmApi(string name)
+    private async Task<bool> ConfirmApi(string name, string? hint = null)
     {
         if (manager.HasPin && !await ConfirmSettingsPin(name, Ui.Text("Включить"),
-            manager.ConfirmStudioPin, Ui.Text("Срок доступа выбирается при подтверждении запроса. Для приватных ключей подтверждайте каждый запрос.")))
+            manager.ConfirmStudioPin, hint ?? Ui.Text("Срок доступа выбирается при подтверждении запроса. Для приватных ключей подтверждайте каждый запрос.")))
         {
             SetStatus("");
             return false;
@@ -257,7 +262,6 @@ internal sealed partial class StudioWindow
         var hint = Ui.Text("Запускать вместе со Studio. При выходе разрешения процессов сбрасываются.");
         if (localApi != null) hint = $"PID {Environment.ProcessId} · {hint}";
         var rows = new StackPanel { Spacing = 10, Children = { SettingRow(name, toggle, hint) } };
-        if (localApi == null) return rows;
         void Add(ApiPermission permission, string? description = null)
         {
             var label = ApiCategoryName(permission);
@@ -268,6 +272,7 @@ internal sealed partial class StudioWindow
                 {
                     permissions.Remove(permission);
                     grants.Revoke(permission);
+                    if (permission == ApiPermission.Passwords) manager.ClearBrowserGrants();
                     Settings();
                     SaveApiSettings();
                     return;
@@ -284,10 +289,16 @@ internal sealed partial class StudioWindow
             row.Margin = new Avalonia.Thickness(20, 0, 0, 0);
             rows.Children.Add(row);
         }
-        Add(ApiPermission.Passwords);
-        Add(ApiPermission.Sops);
-        Add(ApiPermission.PublicKeys);
-        Add(ApiPermission.PrivateKeys, Ui.Text("Подтверждение при каждом запросе."));
+        if (localApi != null)
+        {
+            Add(ApiPermission.Passwords);
+            Add(ApiPermission.Sops);
+            Add(ApiPermission.PublicKeys);
+            Add(ApiPermission.PrivateKeys, Ui.Text("Подтверждение при каждом запросе."));
+        }
+#if WINDOWS
+        rows.Children.Add(BrowserSetting());
+#endif
         return rows;
     }
 
@@ -374,6 +385,22 @@ internal sealed partial class StudioWindow
         bool Cancelled() => token.IsCancellationRequested || pendingSystemLock || localApi == null ||
             !query.Valid || !permissions.Contains(PasswordRequest.Permission(query.Field));
         if (Cancelled() || busy || pinDialog != null || !manager.Exists || !IsVisible) return null;
+        if (query.Field == ApiField.Browser)
+        {
+            if (!OperatingSystem.IsWindows() ||
+                !string.Equals(peer.Image, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return null;
+            // A page load must never unlock the vault, bring Studio forward or open a consent dialog.
+            var target = query.Target!;
+            if (target.Kind == "browserSelect")
+                return manager.IsOpen ? manager.SelectBrowserAccount(peer, target) : null;
+            if (target.Automatic == true)
+            {
+                if (!manager.IsOpen) return null;
+                return target.Kind == "browserAccounts"
+                    ? manager.AccountListReply(peer, target.Origin!, manager.BrowserAccounts(target.Origin!), true, true)
+                    : manager.AutomaticBrowserReply(peer, target.Origin!);
+            }
+        }
         byte[]? reply = null;
         var source = $"{Ui.Text("Запрос через локальный API")} · PID {peer.Pid}";
         await RunAction(async () =>
@@ -393,6 +420,23 @@ internal sealed partial class StudioWindow
                     else await OpenContainer(source);
                 }
                 if (Cancelled() || !manager.IsOpen) return;
+                // Browser approvals never inherit or create project grants.
+                if (query.Field == ApiField.Browser)
+                {
+                    var revision = manager.BrowserRevision;
+                    var origin = query.Target!.Origin!;
+                    bool list = query.Target.Kind == "browserAccounts";
+                    var (accounts, remember) = await ChooseBrowserAccount(peer, source, origin, list);
+                    if (accounts.Length == 0 || Cancelled() || !manager.IsOpen || revision != manager.BrowserRevision ||
+                        accounts.Any(a => a.Expires < DateOnly.FromDateTime(DateTime.Today))) return;
+                    if (list) reply = manager.AccountListReply(peer, origin, accounts, remember, false);
+                    else
+                    {
+                        reply = manager.BrowserReply(accounts[0], query.Target.Automatic.HasValue ? remember : null);
+                        if (remember && !Cancelled()) manager.RememberBrowserAccount(peer, origin, accounts[0]);
+                    }
+                    return;
+                }
                 var scope = manager.PasswordScope;
                 ApiSopsValue? sops = null;
                 SecretTitle title;

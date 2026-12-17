@@ -22,6 +22,13 @@ internal static class Program
     public static void Main(string[] args)
     {
         if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
+#if WINDOWS
+        if (args.Length != 0 && args[0].StartsWith("chrome-extension://", StringComparison.Ordinal))
+        {
+            Environment.ExitCode = BrowserHost.Run(args);
+            return;
+        }
+#endif
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
     }
 }

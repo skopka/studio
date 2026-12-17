@@ -15,6 +15,12 @@
   </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets/studio.png" />
+    <None Update="browser/ru.skopka.studio.json" Link="ru.skopka.studio.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          Condition="$(TargetFramework.Contains('-windows'))" />
+    <None Update="browser/README.md;browser/extension/manifest.json;browser/extension/worker.js;browser/extension/field.js;browser/extension/options.html;browser/extension/options.js;browser/extension/picker.html;browser/extension/picker.css;browser/extension/picker.js;browser/extension/studio.png;browser/extension/_locales/*/messages.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          Condition="$(TargetFramework.Contains('-windows'))" />
     <None Update="scripts/Skopka.Studio.psm1" Link="Skopka.Studio.psm1" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" Condition="$(TargetFramework.Contains('-windows'))" />
     <None Update="scripts/skopka_studio.py" Link="skopka_studio.py" CopyToOutputDirectory="PreserveNewest"

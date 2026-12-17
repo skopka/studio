@@ -619,6 +619,22 @@ internal static class Ui
         "Включить локальный API" => "Enable local API",
         "Срок доступа выбирается при подтверждении запроса. Для приватных ключей подтверждайте каждый запрос." => "Choose the access duration when approving a request. Private keys require approval every time.",
         "Пароли и токены" => "Passwords and tokens",
+        "Подстановка пароля на сайте" => "Fill password on this site",
+        "Расширение получит список логинов. Выберите аккаунт в браузере. Для подстановки будет передан только его пароль." =>
+            "The extension will receive this list of usernames. Choose an account in the browser. Only its password will be sent for filling.",
+        "До конца сеанса расширение сможет запрашивать пароли перечисленных аккаунтов. Аккаунт по умолчанию подставится автоматически. Для выбора другого нажмите значок Studio в поле логина." =>
+            "For this session the extension can request passwords for the listed accounts. The default account will fill automatically. Click the Studio icon in the username field to choose another account.",
+        "Расширение для Chrome и Edge" => "Chrome and Edge extension",
+        "Срок доступа выбирается отдельно для каждого сайта." => "Choose the access duration separately for each site.",
+        "Если у расширения есть доступ к сайту, оно будет автоматически заполнять форму входа этой записью до блокировки Studio или закрытия браузера." =>
+            "If the extension has site access, it will automatically fill the sign-in form with this entry until Studio locks or the browser closes.",
+        "Сбросить доступ сайтов" => "Revoke site access",
+        "При следующей подстановке Studio запросит подтверждение." => "Studio will ask for approval the next time you fill a password.",
+        "Не удалось настроить подключение к браузеру." => "Could not configure the browser connection.",
+        "Включите локальный API и «Пароли и токены». В браузере загрузите распакованное расширение из папки" =>
+            "Enable Local API and Passwords and tokens. In the browser, load the unpacked extension from this folder",
+        "Сверьте адрес с открытой вкладкой. Сайт получит доступ к заполненным полям." =>
+            "Check the address against the open tab. The site can read the filled fields.",
         "Значения из файлов SOPS" => "Values from SOPS files",
         "Публичные ключи" => "Public keys",
         "Приватные ключи" => "Private keys",

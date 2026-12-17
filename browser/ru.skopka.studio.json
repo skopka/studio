@@ -1,0 +1,7 @@
+{
+  "name": "ru.skopka.studio",
+  "description": "Skopka Studio password fill",
+  "path": "Skopka.Studio.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://ldedgokhgkeenpahdcgcomghedpioefi/"]
+}

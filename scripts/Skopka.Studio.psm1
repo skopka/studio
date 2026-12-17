@@ -34,7 +34,8 @@ namespace Skopka.Studio
                     PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification))
                 {
                     try { pipe.Connect(2000); }
-                    catch (TimeoutException) { throw new IOException("Enable Local API in Studio security settings or retry when Studio is free."); }
+                    // The browser's native messaging hosts also run Skopka.Studio.exe without a listener.
+                    catch (TimeoutException) { continue; }
                     int pid;
                     if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid != process.Id || process.HasExited)
                         throw new IOException("Could not verify Studio.");
@@ -62,7 +63,7 @@ namespace Skopka.Studio
                     }
                 }
             }
-            throw new IOException("Start the copy of Skopka Studio next to this module first.");
+            throw new IOException("Start the copy of Skopka Studio next to this module and enable Local API, or retry when Studio is free.");
         }
     }
 }

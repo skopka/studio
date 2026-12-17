@@ -1,0 +1,38 @@
+name: Browser extension
+on:
+  workflow_dispatch:
+  push:
+    tags: ['browser-v*']
+  pull_request:
+    paths:
+      - 'browser/**'
+      - 'BrowserHost.cs'
+      - 'scripts/package-browser.py'
+      - '.github/workflows/browser.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check extension JavaScript
+        run: |
+          for file in browser/extension/*.js; do node --check "$file"; done
+      - name: Build and verify extension
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/package-browser.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/package-browser.py
+          fi
+          cd bin/dist/browser-v*
+          sha256sum --check *.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skopka-Studio-Browser
+          path: bin/dist/browser-v*/Skopka-Studio-Browser-*.zip*
+          if-no-files-found: error

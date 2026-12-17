@@ -5,6 +5,14 @@ using System.Text.Json;
 using Skopka.Studio;
 using Avalonia;
 
+#if WINDOWS
+if (args is [BrowserHost.Extension, ..])
+{
+    await BrowserHost.Serve(Console.OpenStandardInput(), Console.OpenStandardOutput(), () => true);
+    return;
+}
+#endif
+
 if (args is ["--linux-keyring"] && OperatingSystem.IsLinux()) { SecurityTests.LinuxKeyringThreads(); return; }
 if (args is ["--atomic-files"]) { SecurityTests.AtomicFiles(); return; }
 if (args is ["--windows-acl"]) { SecurityTests.WindowsAcl(); return; }
