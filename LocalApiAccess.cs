@@ -216,8 +216,8 @@ internal sealed partial class StudioWindow
 
     private async Task<bool> ConfirmApi(string name)
     {
-        if (manager.HasPin && !await ConfirmCredential(name, Ui.Text("Текущий PIN"), Ui.Text("Включить"),
-            PinInput(), manager.ConfirmStudioPin, Ui.Text("Срок доступа выбирается при подтверждении запроса. Для приватных ключей подтверждайте каждый запрос.")))
+        if (manager.HasPin && !await ConfirmSettingsPin(name, Ui.Text("Включить"),
+            manager.ConfirmStudioPin, Ui.Text("Срок доступа выбирается при подтверждении запроса. Для приватных ключей подтверждайте каждый запрос.")))
         {
             SetStatus("");
             return false;

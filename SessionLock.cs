@@ -187,15 +187,13 @@ internal sealed partial class StudioWindow
 
     private async Task DisablePin()
     {
-        var input = PinInput();
-        var saved = await ConfirmCredential(Ui.Text("Отключить PIN"), Ui.Text("Текущий PIN"), Ui.Text("Отключить PIN"), input,
-            pin => manager.UpdatePin(pin, null), Ui.Text("Быстрая разблокировка Studio и секретов по PIN будет отключена."), true);
+        var saved = await ConfirmSettingsPin(Ui.Text("Отключить PIN"), Ui.Text("Отключить PIN"),
+            pin => manager.UpdatePin(pin, null), Ui.Text("Быстрая разблокировка Studio и секретов по PIN будет отключена."), destructive: true);
         if (pendingSystemLock) return;
         Settings();
         if (saved) SetStatus(Ui.Text("PIN отключён."));
     }
 
-    private Button CancelSettings() => Action(Ui.Text("Отмена"), () => { Settings(); return Task.CompletedTask; });
     private static TextBox PinInput() => new() { PasswordChar = '●', MaxLength = StudioPin.MaxLength, IsUndoEnabled = false };
 
     private Control UnlockHeading(string prompt)
@@ -258,18 +256,8 @@ internal sealed partial class StudioWindow
         Avalonia.Automation.AutomationProperties.SetName(pin, prompt);
         int? expectedLength = manager.PinDigits is >= StudioPin.MinLength and <= StudioPin.MaxLength
             ? manager.PinDigits : null;
-        var heading = UnlockHeading(expectedLength == null ? Ui.Text("Введите PIN и нажмите Enter") : prompt);
-        var dots = Label("_", 24);
-        dots.LetterSpacing = 4;
-        Paint(dots, TextBlock.ForegroundProperty, "AccentInk");
-        dots.HorizontalAlignment = HorizontalAlignment.Center;
-        dots.VerticalAlignment = VerticalAlignment.Center;
-        dots.IsHitTestVisible = false;
-        pin.Opacity = 0;
-        var entry = new Grid { Height = 48, Children = { pin, dots } };
+        var heading = expectedLength == null ? Ui.Text("Введите PIN и нажмите Enter") : prompt;
         var error = ErrorLabel("");
-        error.TextAlignment = Avalonia.Media.TextAlignment.Center;
-        error.IsVisible = false;
         var methods = new Button { Content = Ui.Text("Ввести мастер-пароль") };
         UnlockMethod? alternative = null;
         string? recoveryFailure = null;
@@ -293,10 +281,7 @@ internal sealed partial class StudioWindow
         }
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
-        var feedback = new Border { MinHeight = 24, Child = error };
-        dialog.Width = 420;
-        dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(24), Spacing = 10,
-            Children = { heading, entry, feedback, UnlockActions(methods, cancel) } };
+        SetPinContent(dialog, heading, pin, error, UnlockActions(methods, cancel));
         pin.TextChanged += (_, _) => CheckPin(false);
         pin.KeyDown += (_, e) =>
         {
@@ -306,9 +291,7 @@ internal sealed partial class StudioWindow
         {
             if (pendingSystemLock || !dialog.IsVisible) return;
             var value = pin.Text ?? "";
-            dots.Text = value.Length == 0 ? "_" : new string('●', value.Length);
             if (value.Length == 0) return;
-            error.IsVisible = false;
             if (!value.All(char.IsAsciiDigit)) { pin.Text = ""; return; }
             // Without a length hint, only verify a complete submission, never each prefix.
             if (value.Length < StudioPin.MinLength || (!confirm && value.Length < (expectedLength ?? StudioPin.MaxLength))) return;
@@ -328,7 +311,6 @@ internal sealed partial class StudioWindow
                 }
                 error.Text = ex.Message;
             }
-            error.IsVisible = true;
             pin.Text = "";
             pin.Focus();
         }

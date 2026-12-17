@@ -305,11 +305,25 @@ internal static class LocalApiTests
         Toggle().IsChecked = true;
         await Task.Delay(150);
         var pin = Active().GetVisualDescendants().OfType<TextBox>().Single();
-        Check(pin.IsFocused && pin.PasswordChar != default, "PIN focus and mask");
+        var settingsDialog = Active();
+        var actions = settingsDialog.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToArray();
+        Check(settingsDialog.Owner == window && pin.IsFocused && pin.PasswordChar != default && pin.Opacity == 0 &&
+            actions.Length == 2 && actions.Any(b => b.IsDefault && Equals(b.Content, "Включить")) &&
+            actions.Any(b => b.IsCancel) && actions.All(b => b.Flyout == null), "PIN focus, mask and settings-only actions");
+        var dots = settingsDialog.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "_");
+        pin.Text = "012";
+        await Task.Delay(100);
+        Check(dots.Text == "●●●" && Toggle().IsChecked == false, "Missing masked PIN feedback");
+        Click("Включить");
+        await Task.Delay(100);
+        Check(dots.Text == "_" && settingsDialog.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+            t.Text == "Введите PIN от 4 до 8 цифр."), "Short PIN accepted or missing validation");
         pin.Text = "999999";
         Click("Включить");
         await Task.Delay(100);
-        Check(Active() != window && Toggle().IsChecked == false && string.IsNullOrEmpty(pin.Text), "Wrong PIN accepted");
+        Check(Active() == settingsDialog && Toggle().IsChecked == false && string.IsNullOrEmpty(pin.Text) && pin.IsFocused &&
+            dots.Text == "_" && settingsDialog.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.Text == "Неверный текущий PIN."), "Wrong PIN accepted or missing error");
         Click("Отмена");
         await Task.Delay(100);
         Check(Active() == window && Toggle().IsChecked == false, "Cancel enabled API");

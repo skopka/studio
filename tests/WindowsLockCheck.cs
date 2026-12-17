@@ -2070,11 +2070,26 @@ public sealed class WindowsLockCheck : Application
                     Click("Отмена");
                     await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 }
+                Click("Изменить PIN"); Click("Подтверждаю"); await Idle();
+                var change = Active();
+                var oldPin = change.GetVisualDescendants().OfType<TextBox>().Single();
+                oldPin.Text = "999999"; Click("Далее"); await Idle();
+                if (Active() != change || !string.IsNullOrEmpty(oldPin.Text)) throw new Exception("Wrong PIN started setup");
+                oldPin.Text = "012345"; Click("Далее"); await Idle();
+                if (Active() == change || Active() == window) throw new Exception("New PIN step missing");
+                var newPin = Active().GetVisualDescendants().OfType<TextBox>().Single();
+                newPin.Text = "5820"; Click("Далее");
+                newPin.Text = "5820"; Click("Сохранить PIN"); await Idle();
+                manager.ConfirmStudioPin("5820");
+                if (!manager.UsePinForSecrets) throw new Exception("Changing PIN disabled vault PIN");
+                Console.WriteLine("PASS: standalone current PIN dialog before changing PIN");
                 TogglePin();
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 var currentPin = Active().GetVisualDescendants().OfType<TextBox>().Single();
                 if (Active() == window || !currentPin.IsFocused) throw new Exception("Missing modal PIN focus");
-                currentPin.Text = "012345";
+                currentPin.Text = "5820";
+                await Idle();
+                Preview("settings-pin");
                 Click("Отключить PIN");
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 if (Switch("Windows Hello").IsEnabled) throw new Exception("Hello enabled before PIN setup");
@@ -2103,6 +2118,13 @@ public sealed class WindowsLockCheck : Application
                 {
                     for (int i = 0; i < 50 && !Switch("Windows Hello").IsEnabled; i++) await Task.Delay(20);
                     if (!Switch("Windows Hello").IsEnabled) throw new Exception("Hello button stayed disabled");
+                    var hello = Switch("Windows Hello");
+                    hello.IsChecked = true; await Idle();
+                    if (Active().Owner != window || !Active().GetVisualDescendants().OfType<TextBox>().Single().IsFocused)
+                        throw new Exception("Hello settings did not open a PIN prompt");
+                    Click("Отмена"); await Idle();
+                    if (Active() != window || manager.HelloEnabled || Switch("Windows Hello") != hello)
+                        throw new Exception("Hello cancellation changed settings or replaced the page");
                 }
                 manager.Lock();
                 settings.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
