@@ -134,6 +134,15 @@ internal sealed partial class SecretManager(string path) : IDisposable
     private static bool IsAgeKey(string key) =>
         Regex.IsMatch(key, @"\AAGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}\z");
 
+    private static void CheckEntryName(Library library, FolderIndex index, SecretTitle title, StudioProject project, Guid? target)
+    {
+        if (library.Secrets.Any(e => e.Title.Id != title.Id &&
+            e.Title.Name.Equals(title.Name, StringComparison.OrdinalIgnoreCase) &&
+            project.Entries.Contains(e.Title.Id) && index.FolderFor(project.Id, e.Title.Id) == target))
+            throw new InvalidOperationException(project.Name + " · " + Ui.Text(target == null
+                ? "В проекте уже есть запись с таким названием." : "В папке уже есть запись с таким названием."));
+    }
+
     public SecretTitle SaveEntry(ProjectSecret entry, IEnumerable<Guid> related, bool newAsChild = true, bool restoring = false,
         Guid? folderId = null, IReadOnlyDictionary<Guid, Guid>? locations = null)
     {
@@ -161,11 +170,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
                 Guid? target = folder == Guid.Empty ? null : folder;
                 if (existing?.Title.Name == title.Name && member.Entries.Contains(title.Id) &&
                     index.FolderFor(id, title.Id) == target) continue;
-                if (library.Secrets.Any(e => e.Title.Id != title.Id &&
-                    e.Title.Name.Equals(title.Name, StringComparison.OrdinalIgnoreCase) &&
-                    member.Entries.Contains(e.Title.Id) && index.FolderFor(id, e.Title.Id) == target))
-                    throw new InvalidOperationException(member.Name + " · " + Ui.Text(target == null
-                        ? "В проекте уже есть запись с таким названием." : "В папке уже есть запись с таким названием."));
+                CheckEntryName(library, index, title, member, target);
             }
         }
         if ((locations == null || locations.Count == 0) &&

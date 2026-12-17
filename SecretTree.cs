@@ -1,7 +1,11 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Avalonia.Media;
 
 namespace Skopka.Studio;
@@ -15,9 +19,138 @@ internal sealed partial class StudioWindow
     private readonly Dictionary<Guid, bool> secretBranches = [];
     private Guid? revealSecretFolder;
 
+    private void EnableSecretDrag(TreeView tree, Grid panes, Func<SecretTitle, Guid, Guid?, Task> move)
+    {
+        // Keep the gesture inside Studio. Never put vault data on the system drag clipboard.
+        var caption = new TextBlock { MaxWidth = 250, TextTrimming = TextTrimming.CharacterEllipsis };
+        var badge = new Border { Child = caption, Padding = new Thickness(10, 5), CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1) };
+        var highlight = new Border { CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(2) };
+        Paint(highlight, Border.BorderBrushProperty, "AccentInk");
+        Paint(badge, Border.BackgroundProperty, "Tint");
+        Paint(badge, Border.BorderBrushProperty, "AccentInk");
+        Paint(caption, TextBlock.ForegroundProperty, "AccentInk");
+        badge.IsVisible = highlight.IsVisible = false;
+        var overlay = new Canvas { IsHitTestVisible = false, ClipToBounds = true,
+            Children = { highlight, badge } };
+        panes.Children.Add(overlay);
+        TreeViewItem? source = null, hover = null;
+        Guid project = default;
+        Guid? from = null;
+        Point start = default, point = default;
+        IPointer? pointer = null;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        int ticks = 0;
+        TreeViewItem? Hit(Point position) => new Rect(tree.Bounds.Size).Contains(position)
+            ? (tree.InputHitTest(position) as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true) : null;
+        static Guid Project(TreeViewItem? item) => item?.Tag switch
+        {
+            SecretFolder f => f.ProjectId,
+            StudioProject p => p.Id,
+            _ => Guid.Empty
+        };
+        TreeViewItem? Destination()
+        {
+            var target = Hit(point);
+            if (Project(target) != project || (target?.Tag as SecretFolder)?.Id == from) return null;
+            return target;
+        }
+        void Escape(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape && source != null) { Clear(); e.Handled = true; }
+        }
+        void Clear()
+        {
+            RemoveHandler(KeyDownEvent, Escape);
+            timer.Stop();
+            source = hover = null;
+            caption.Text = null;
+            badge.IsVisible = highlight.IsVisible = false;
+            var captured = pointer;
+            pointer = null;
+            if (captured?.Captured == tree) captured.Capture(null);
+        }
+        void Update()
+        {
+            var target = Destination();
+            if (hover != target) ticks = 0;
+            hover = target;
+            badge.Opacity = target == null ? .55 : 1;
+            highlight.IsVisible = false;
+            if (target?.Header is not Control header || header.TranslatePoint(default, overlay) is not { } origin) return;
+            highlight.Width = Math.Max(0, overlay.Bounds.Width - origin.X - 24);
+            highlight.Height = header.Bounds.Height + 6;
+            Canvas.SetLeft(highlight, origin.X - 5);
+            Canvas.SetTop(highlight, origin.Y - 3);
+            highlight.IsVisible = true;
+        }
+        timer.Tick += (_, _) =>
+        {
+            if (source == null || !source.IsEffectivelyVisible || !manager.IsOpen || busy) { Clear(); return; }
+            if (!new Rect(tree.Bounds.Size).Contains(point)) return;
+            var step = point.Y < 22 ? -14 : point.Y > tree.Bounds.Height - 22 ? 14 : 0;
+            if (step != 0 && tree.FindDescendantOfType<ScrollViewer>() is { } scroll)
+                scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + step);
+            if (hover is { IsExpanded: false, ItemCount: > 0 } && ++ticks == 9) hover.IsExpanded = true;
+            Update();
+        };
+        tree.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (busy || e.Pointer.Type == PointerType.Touch ||
+                e.GetCurrentPoint(tree).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
+            start = e.GetPosition(tree);
+            if (Hit(start) is not { Tag: SecretTitle } row) return;
+            var parent = row.FindAncestorOfType<TreeViewItem>();
+            project = Project(parent);
+            if (project == Guid.Empty) return;
+            from = (parent?.Tag as SecretFolder)?.Id;
+            source = row;
+            pointer = e.Pointer;
+            // Wait for release before selecting so a narrow window cannot hide the tree mid-drag.
+            pointer.Capture(tree);
+            AddHandler(KeyDownEvent, Escape, RoutingStrategies.Tunnel, true);
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel, true);
+        tree.AddHandler(PointerMovedEvent, (_, e) =>
+        {
+            if (source?.Tag is not SecretTitle entry || pointer != e.Pointer) return;
+            if (!e.GetCurrentPoint(tree).Properties.IsLeftButtonPressed) { Clear(); return; }
+            point = e.GetPosition(tree);
+            if (!badge.IsVisible)
+            {
+                if (Math.Abs(point.X - start.X) + Math.Abs(point.Y - start.Y) < 7) return;
+                badge.IsVisible = true;
+                caption.Text = entry.Name;
+                badge.Measure(Size.Infinity);
+                timer.Start();
+            }
+            var cursor = e.GetPosition(overlay);
+            Canvas.SetLeft(badge, Math.Max(0, Math.Min(cursor.X + 15, overlay.Bounds.Width - badge.DesiredSize.Width)));
+            Canvas.SetTop(badge, cursor.Y + 16 + badge.DesiredSize.Height < overlay.Bounds.Height
+                ? cursor.Y + 16 : cursor.Y - badge.DesiredSize.Height - 12);
+            Update();
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel, true);
+        tree.AddHandler(PointerReleasedEvent, async (_, e) =>
+        {
+            if (source is not { Tag: SecretTitle entry } row || pointer != e.Pointer ||
+                e.InitialPressMouseButton != MouseButton.Left) return;
+            point = e.GetPosition(tree);
+            bool dragging = badge.IsVisible;
+            var target = dragging ? Destination() : Hit(point);
+            Clear();
+            e.Handled = true;
+            if (busy || !manager.IsOpen || pendingSystemLock || !row.IsAttachedToVisualTree()) return;
+            if (dragging && target != null) await move(entry, project, (target.Tag as SecretFolder)?.Id);
+            else if (!dragging && target == row) { row.Focus(); tree.SelectedItem = row; }
+        }, RoutingStrategies.Tunnel, true);
+        tree.PointerCaptureLost += (_, e) => { if (e.Source == tree) Clear(); };
+        tree.DetachedFromVisualTree += (_, _) => Clear();
+    }
+
     private void PopulateSecretTree(TreeView tree, SecretTitle[] records, FolderIndex index,
         Dictionary<Guid, StudioProject> projects, ILookup<Guid, StudioProject> memberships,
-        HashSet<Guid> chosen, HashSet<Guid> favorites, bool filtering, Guid? focus)
+        HashSet<Guid> chosen, HashSet<Guid> favorites, bool filtering, Guid? focus, Guid? focusProject)
     {
         var recordsByParent = new Dictionary<(Guid Project, Guid? Parent), List<SecretTitle>>();
         var counts = new Dictionary<Guid, int>();
@@ -40,12 +173,13 @@ internal sealed partial class StudioWindow
                 if (!recordsByParent.TryGetValue(key, out var list)) recordsByParent[key] = list = [];
                 list.Add(record);
                 counts[project.Id] = counts.GetValueOrDefault(project.Id) + 1;
-                if (record.Id == focus) reveal.Add(project.Id);
+                bool focused = record.Id == focus && (focusProject == null || focusProject == project.Id);
+                if (focused) reveal.Add(project.Id);
                 if (folder is not Guid id) continue;
                 foreach (var ancestor in index.AncestorsAndSelf(id))
                 {
                     counts[ancestor.Id] = counts.GetValueOrDefault(ancestor.Id) + 1;
-                    if (record.Id == focus) reveal.Add(ancestor.Id);
+                    if (focused) reveal.Add(ancestor.Id);
                 }
             }
         }
@@ -55,7 +189,7 @@ internal sealed partial class StudioWindow
         var roots = projects.Values.Where(p => counts.ContainsKey(p.Id) ||
             !filtering && InScope(p.Id) && p.Id != Guid.Empty).ToArray();
         TreeViewItem? selected = null;
-        TreeViewItem Entry(SecretTitle entry)
+        TreeViewItem Entry(SecretTitle entry, Guid projectId)
         {
             var type = Label(KindName(entry.Kind), 13);
             type.Classes.Add("secondary");
@@ -63,7 +197,7 @@ internal sealed partial class StudioWindow
             var title = Label((favorites.Contains(entry.Id) ? "★  " : "") + entry.Name, 14);
             var item = new TreeViewItem { Header = Row(title, type), Tag = entry };
             AutomationProperties.SetName(item, entry.Name);
-            if (entry.Id == focus) selected ??= item;
+            if (entry.Id == focus && (focusProject == null || focusProject == projectId)) selected ??= item;
             return item;
         }
         TreeViewItem Branch(StudioProject project, SecretFolder? folder)
@@ -112,7 +246,7 @@ internal sealed partial class StudioWindow
                 if (start > 0) Jump(start - 150, "Предыдущие элементы");
                 var end = Math.Min(total, start + 150);
                 for (int i = start; i < end; i++)
-                    node.Items.Add(i < subfolders.Length ? Branch(project, subfolders[i]) : Entry(entries![i - subfolders.Length]));
+                    node.Items.Add(i < subfolders.Length ? Branch(project, subfolders[i]) : Entry(entries![i - subfolders.Length], project.Id));
                 if (end < total) Jump(end, "Следующие элементы");
             }
             node.Items.Add("…");

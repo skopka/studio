@@ -90,7 +90,7 @@ internal sealed partial class StudioWindow
         }
         finally { pinDialog = null; }
     }
-    private async Task PlaceEntry(SecretTitle entry)
+    private async Task PlaceEntry(SecretTitle entry, Action<SecretTitle> moved)
     {
         var projects = manager.Projects.Where(p => p.Entries.Contains(entry.Id)).ToArray();
         if (projects.Length == 0) return;
@@ -125,7 +125,7 @@ internal sealed partial class StudioWindow
             Labeled(Ui.Text("Проект"), project), Labeled(Ui.Text("Папка"), folder), error, Row(save, cancel) } };
         dialog.Opened += (_, _) => project.Focus();
         pinDialog = dialog;
-        try { if (await dialog.ShowDialog<bool>(this) && manager.IsOpen && !pendingSystemLock) PersonalSecrets(entry); }
+        try { if (await dialog.ShowDialog<bool>(this) && manager.IsOpen && !pendingSystemLock) moved(entry); }
         finally { pinDialog = null; }
     }
 

@@ -297,6 +297,10 @@ internal static class FolderTests
         var entry = m.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, project.Name, "Account"), "sample"), [], folderId: child.Id);
         var sameName = m.AddSecret(project.Name, "Account", "different");
         Reject(() => m.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, project.Name, "Account"), "third"), [], folderId: child.Id));
+        Reject(() => m.MoveToFolder(sameName.Id, project.Id, child.Id));
+        Reject(() => m.MoveToFolder(entry.Id, project.Id, null));
+        if (new FolderIndex(m.Folders).FolderFor(project.Id, entry.Id) != child.Id)
+            throw new Exception("Conflicting move changed the original folder");
         m.DeleteEntry(sameName.Id);
         var shared = m.SaveProject(new StudioProject(Guid.Empty, "Shared") { Entries = [entry.Id] });
         var other = m.SaveFolder(shared.Id, null, "Other folder");

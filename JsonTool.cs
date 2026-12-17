@@ -406,7 +406,13 @@ internal sealed partial class StudioWindow
             var projectName = tab.File == null ? null : manager.FileOwner(tab.File)?.Name;
             EditSecret(draft, projectName ?? manager.NewEntryProject, null, null, SecretKind.Age, key, Cancel, null,
                 () => RunNavigation(() => { Cancel(); return Task.CompletedTask; }),
-                saved => { Cancel(); RefreshProjects(); Refresh(saved.Id); });
+                saved =>
+                {
+                    Cancel();
+                    RefreshProjects();
+                    SetStatus(Ui.Text("Запись сохранена."));
+                    Refresh(saved.Id);
+                });
 
         }
 

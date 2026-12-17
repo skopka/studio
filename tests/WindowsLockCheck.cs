@@ -1768,6 +1768,19 @@ public sealed class WindowsLockCheck : Application
                 Navigate("Мои секреты"); await Idle();
                 var table = Field<ListBox>("Записи");
                 if (table.ItemCount != 20) throw new Exception("Wrong default page size");
+                Field<TextBox>("Поиск записей").Text = "Test-"; await Idle();
+                Navigate("Следующая страница"); await Idle();
+                table.SelectedIndex = 0; await Idle();
+                Navigate("Изменить"); await Idle();
+                Field<TextBox>("Заметка").Text = "Updated on page 2";
+                Click("Сохранить запись"); await Idle();
+                if (Field<TextBox>("Поиск записей").Text != "Test-" || Field<TextBlock>("Номер страницы").Text != "2" ||
+                    table.ItemCount != 1 || table.SelectedItem is not ListBoxItem { Tag: SecretTitle { Name: "Test-21" } } ||
+                    Field<TextBox>("Заметка").Text != "Updated on page 2")
+                    throw new Exception("Save reset search, page or card");
+                Navigate("Закрыть карточку"); await Idle();
+                Field<TextBox>("Поиск записей").Text = ""; await Idle();
+                Console.WriteLine("PASS: save keeps search, page and updated card");
                 Navigate("Следующая страница"); await Idle();
                 if (table.ItemCount != 3 || Field<TextBlock>("Номер страницы").Text != "2") throw new Exception("Wrong last page size");
                 Navigate("Название"); await Idle();
@@ -1888,6 +1901,26 @@ public sealed class WindowsLockCheck : Application
                 await ChooseFilter("Фильтр по типу", "Логин и пароль");
                 if (filteredRows.ItemCount != 2) throw new Exception("Type union failed");
                 Preview("filters");
+                filteredRows.SelectedItem = filteredRows.Items.OfType<ListBoxItem>().Single(i => i.Tag is SecretTitle t && t.Id == loginId);
+                await Idle();
+                Navigate("Изменить"); await Idle();
+                Field<TextBox>("Теги").Text = "new-tag";
+                Click("Сохранить запись"); await Idle();
+                if (Field<ListBox>("Записи").ItemCount != 2 || Field<CheckBox>("Включая связанные").IsChecked != true)
+                    throw new Exception("Save reset project, type or related filters");
+                await ChooseFilter("Фильтр по тегам", "new-tag");
+                if (filteredRows.ItemCount != 1) throw new Exception("New tag missing from filter");
+                Navigate("Изменить"); await Idle();
+                Field<TextBox>("Теги").GetVisualAncestors().OfType<StackPanel>().First()
+                    .GetVisualDescendants().OfType<Button>().Single(b =>
+                        Avalonia.Automation.AutomationProperties.GetName(b) == "Удалить тег · new-tag")
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Idle();
+                Click("Сохранить запись"); await Idle();
+                if (Field<ListBox>("Записи").ItemCount != 0) throw new Exception("Removed tag still matched or filter lost");
+                await ChooseFilter("Фильтр по тегам", "new-tag");
+                if (filteredRows.ItemCount != 2) throw new Exception("Cannot clear an unmatched tag filter");
+                Console.WriteLine("PASS: save refreshes tags and retains combined filters");
                 Field<CheckBox>("Избранное").IsChecked = true; await Idle();
                 if (filteredRows.ItemCount != 0) throw new Exception("Favorites filter ignored");
                 await ChooseProjectItem("Subset");
@@ -1899,6 +1932,18 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("Linked records changed global selection");
                 Field<ListBox>("Записи").SelectedIndex = 0; await Idle();
                 Navigate("Закрыть карточку"); await Idle();
+                Field<CheckBox>("Включая связанные").IsChecked = false; await Idle();
+                Field<TextBox>("Поиск записей").Text = "GitLab"; await Idle();
+                Field<ListBox>("Записи").SelectedIndex = 0; await Idle();
+                Navigate("Изменить"); await Idle();
+                await ChooseFilter("Проекты", "Subset");
+                Click("Сохранить запись"); await Idle();
+                if (manager.CurrentProject?.Id != subset.Id || manager.CurrentProject.Entries.Contains(loginId) ||
+                    !manager.Projects.Single(p => p.Name == "Work").Entries.Contains(loginId) ||
+                    Field<ListBox>("Записи").ItemCount != 0 || Field<TextBox>("Поиск записей").Text != "GitLab" ||
+                    window.GetVisualDescendants().OfType<Button>().Any(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Закрыть карточку"))
+                    throw new Exception("Moving an entry switched project or kept a stale row or card");
+                Console.WriteLine("PASS: moving an entry out of the selected project preserves project and search");
                 await ChooseProjectItem("Все проекты");
                 manager.DeleteEntry(loose.Id);
                 manager.DeleteProject(subset.Id);

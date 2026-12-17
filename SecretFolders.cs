@@ -125,8 +125,18 @@ internal sealed partial class SecretManager
         return saved;
     }
 
-    public void MoveToFolder(Guid entryId, Guid projectId, Guid? folderId) =>
-        Session.Save(Session.Library.Place(entryId, projectId, folderId));
+    public void MoveToFolder(Guid entryId, Guid projectId, Guid? folderId)
+    {
+        if (folderId == Guid.Empty) folderId = null;
+        var library = Session.Library;
+        var moved = library.Place(entryId, projectId, folderId);
+        var index = new FolderIndex(library.Folders);
+        if (index.FolderFor(projectId, entryId) == folderId) return;
+        var title = library.Secrets.Single(e => e.Title.Id == entryId).Title;
+        var project = library.Projects.Single(p => p.Id == projectId);
+        CheckEntryName(library, index, title, project, folderId);
+        Session.Save(moved);
+    }
 
     public void DeleteFolder(Guid id)
     {

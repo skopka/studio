@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
@@ -11,6 +12,9 @@ using Skopka.Studio;
 
 internal static class FolderWindowTests
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessageW(nint window, uint message, nint reason, nint data);
+
     internal static async Task Check(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window,
         SecretManager manager, string directory)
     {
@@ -230,6 +234,64 @@ internal static class FolderWindowTests
         folder.SelectedItem = folder.Items.Single(o => o.ToString().EndsWith("Test folder"));
         await Press("Сохранить запись");
         if (manager.Folders.Single(f => f.Id == added.Id).Entries.Length != 1) throw new Exception("Editor did not move entry");
+        if (Field<TextBox>("Поиск записей").Text != "Deploy" ||
+            Field<TreeView>("Дерево секретов").SelectedItem is not TreeViewItem { Tag: SecretTitle { Name: "Deploy" } })
+            throw new Exception("Saving a folder change reset tree search or selection");
+
+        var handle = window.TryGetPlatformHandle()!.Handle;
+        int PointOn(TreeViewItem row)
+        {
+            var control = (Control)row.Header;
+            var pt = control.TranslatePoint(new Point(8, control.Bounds.Height / 2), window)!.Value * window.RenderScaling;
+            return (int)pt.X | ((int)pt.Y << 16);
+        }
+        TreeViewItem Deploy() => tree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(i => i.Tag is SecretTitle { Name: "Deploy" });
+        var deployId = ((SecretTitle)Deploy().Tag).Id;
+        async Task DragTo(TreeViewItem target, Guid? expected, bool cancel = false)
+        {
+            await Task.Delay(150);
+            var start = PointOn(Deploy());
+            var end = PointOn(target);
+            SendMessageW(handle, 0x0200, 0, start);
+            SendMessageW(handle, 0x0201, 1, start);
+            SendMessageW(handle, 0x0200, 1, end);
+            await Idle();
+            if (!tree.IsEffectivelyVisible || !window.GetVisualDescendants().OfType<Canvas>().Any(c => c.IsEffectivelyVisible &&
+                c.Children.FirstOrDefault() is Border { IsVisible: true, Width: > 100 } &&
+                c.Children.Last() is Border { Child: TextBlock { Text: "Deploy" } }))
+                throw new Exception("Missing secret drag feedback");
+            if (cancel) window.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            SendMessageW(handle, 0x0202, 0, end);
+            await Idle();
+            if (manager.CurrentProject?.Id != added.ProjectId ||
+                new FolderIndex(manager.Folders).FolderFor(added.ProjectId, deployId) != expected)
+                throw new Exception("Incorrect placement after dragging a secret");
+        }
+        await DragTo((TreeViewItem)tree.Items[0], added.Id, cancel: true);
+        await DragTo((TreeViewItem)tree.Items[0], null);
+        if (Field<TextBox>("Поиск записей").Text != "Deploy" || Field<TextBox>("Название").Text != "Deploy")
+            throw new Exception("Moving to project root reset search or closed matching card");
+        await Press("Закрыть карточку");
+        Field<TextBox>("Поиск записей").Text = "";
+        window.Width = 1030;
+        await Task.Delay(180);
+        TreeViewItem Folder(Guid id) => tree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(i => i.Tag is SecretFolder f && f.Id == id);
+        Folder(((SecretFolder)work.Tag).Id).IsExpanded = true; await Idle();
+        Folder(added.ParentId.Value).IsExpanded = true; await Idle();
+        await DragTo(Folder(added.Id), added.Id);
+        if (!tree.IsEffectivelyVisible || tree.SelectedItem != null) throw new Exception("Drag opened a narrow card");
+        await Task.Delay(150);
+        var click = PointOn(Deploy());
+        SendMessageW(handle, 0x0200, 0, click);
+        SendMessageW(handle, 0x0201, 1, click);
+        SendMessageW(handle, 0x0202, 0, click);
+        await Idle();
+        if (tree.IsEffectivelyVisible || Field<TextBox>("Название").Text != "Deploy")
+            throw new Exception("Normal click did not open a narrow card");
+        window.Width = 1500; await Task.Delay(150);
+        Console.WriteLine("PASS: drag to project root and nested folder, cancel, search and narrow clicks");
         await Press("Таблица");
         if (Field<ListBox>("Записи").SelectedItem is not ListBoxItem { Tag: SecretTitle { Name: "Deploy" } })
             throw new Exception("View switch lost selection");

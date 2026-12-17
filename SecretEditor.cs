@@ -108,7 +108,7 @@ internal sealed partial class StudioWindow
     }
 
     private void EditSecret(StackPanel panel, string projectName, SecretTitle? current, SecretTitle? parent,
-        SecretKind type, KeyDraft? key, System.Action cancel, string? generated, Func<Task> close, Action<SecretTitle>? onSaved = null, bool newAsChild = true, Guid? initialFolder = null)
+        SecretKind type, KeyDraft? key, System.Action cancel, string? generated, Func<Task> close, Action<SecretTitle> onSaved, bool newAsChild = true, Guid? initialFolder = null)
     {
         var heading = Label(current != null ? Ui.Text("Изменить запись") + " · " + KindName(type) : Ui.Text(type switch
         {
@@ -301,10 +301,7 @@ internal sealed partial class StudioWindow
                 return;
             }
             Clear();
-            if (manager.CurrentProject is { } active && !active.Entries.Contains(saved.Id))
-                manager.SelectProject(saved.Project.Length == 0 ? Guid.Empty : manager.Projects.Single(p => p.Named(saved.Project)).Id);
-            (onSaved ?? PersonalSecrets)(saved);
-            SetStatus(Ui.Text("Запись сохранена."));
+            onSaved(saved);
         }
         SecretTitle SaveEntry()
         {
