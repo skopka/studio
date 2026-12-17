@@ -204,11 +204,6 @@ internal sealed partial class StudioWindow
                 if (cancel.IsCancellationRequested) return;
                 SetMessage(message, result.Message, result.IsError);
                 if (result.Release == null || result.IsError) return;
-                if (CanInstall(result) && HasPendingUpdateEdits())
-                {
-                    SetMessage(message, Ui.Text("Сохраните изменения перед установкой обновления."), error: true);
-                    return;
-                }
                 await PresentUpdate(result);
             }
             finally

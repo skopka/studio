@@ -15,7 +15,59 @@ internal sealed partial class SecretManager(string path) : IDisposable
     internal int? PinDigits => screenPin?.Digits;
     public bool HelloEnabled => studioPin.Read()?.Hello == true;
     // Display state only. Unlocking still requires the live vault or its master password.
-    public bool? KnownSecretPinSetting { get; private set; }
+    private bool? knownPinSetting;
+    private string PinDisplayPath => path + ".pin-state";
+
+    // Bind the display hint to both revisions using public salts only. Never cache a PIN verifier.
+    private byte[] PinDisplayId(PinVerifier pin) =>
+        SHA256.HashData([.. Vault.ReadPasswordScope(path).ToByteArray(), .. pin.Salt]);
+
+    private static bool HintUnavailable(Exception ex) =>
+        ex is IOException or InvalidDataException or UnauthorizedAccessException or CryptographicException;
+
+    private bool? ReadPinDisplay(byte[] id)
+    {
+        if (!File.Exists(PinDisplayPath)) return null;
+        using var file = File.OpenRead(PinDisplayPath);
+        if (file.Length != SHA256.HashSizeInBytes + 1) return null;
+        Span<byte> data = stackalloc byte[SHA256.HashSizeInBytes + 1];
+        file.ReadExactly(data);
+        if (data[^1] > 1 || !data[..^1].SequenceEqual(id)) return null;
+        return data[^1] == 1;
+    }
+
+    public bool? KnownSecretPinSetting
+    {
+        get
+        {
+            if (!HasPin) return false;
+            if (knownPinSetting.HasValue) return knownPinSetting;
+            try
+            {
+                return knownPinSetting = studioPin.Read() is { } pin ? ReadPinDisplay(PinDisplayId(pin)) : null;
+            }
+            catch (Exception ex) when (HintUnavailable(ex)) { return null; }
+        }
+        private set
+        {
+            knownPinSetting = value;
+            try
+            {
+                if (!value.HasValue || studioPin.Read() is not { } pin) return;
+                var id = PinDisplayId(pin);
+                if (ReadPinDisplay(id) != value)
+                    AtomicFile.Write(PinDisplayPath, [.. id, (byte)(value.Value ? 1 : 0)]);
+            }
+            catch (Exception ex) when (HintUnavailable(ex)) { } // Optional, never block master password access.
+        }
+    }
+
+    private void RefreshPinDisplay(Vault vault)
+    {
+        try { KnownSecretPinSetting = Matches(vault.Pin, studioPin.Read()); }
+        catch (Exception ex) when (HintUnavailable(ex)) { knownPinSetting = null; }
+    }
+
     public bool CanConfigureSecrets { get; private set; }
     public bool UsePinForSecrets => Matches(Session.Pin, studioPin.Read());
 
@@ -285,10 +337,13 @@ internal sealed partial class SecretManager(string path) : IDisposable
         {
             using var closed = new Vault(path, current, false, projects: store);
             closed.ChangePassword(current, replacement);
+            RefreshPinDisplay(closed);
             Lock();
             return;
         }
         session.ChangePassword(current, replacement);
+        if (!ScreenLocked) RefreshPinDisplay(session);
+        else if (knownPinSetting.HasValue) KnownSecretPinSetting = knownPinSetting;
         if (ScreenLocked) Lock();
         else CanConfigureSecrets = true;
     }

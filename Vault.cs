@@ -116,6 +116,15 @@ internal sealed partial class Vault : IDisposable
 {
     private static readonly byte[] Header = "SKOPKA04"u8.ToArray();
     private readonly ProjectStore store;
+    internal static Guid ReadPasswordScope(string path)
+    {
+        using var file = File.OpenRead(path);
+        var header = new byte[52];
+        file.ReadExactly(header);
+        if (!ValidHeader(header)) throw new InvalidDataException();
+        return new Guid(header.AsSpan(8, 16));
+    }
+
     private static bool ValidHeader(byte[] data) => data.Length >= 52 &&
         (data.AsSpan(0, 8).SequenceEqual(Header) || data.AsSpan(0, 8).SequenceEqual("SKOPKA03"u8) ||
          data.AsSpan(0, 8).SequenceEqual("SKOPKA02"u8) || data.AsSpan(0, 8).SequenceEqual("SKOPKA01"u8));

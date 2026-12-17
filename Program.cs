@@ -110,29 +110,27 @@ internal sealed partial class StudioWindow : Window
         status.Classes.Add("secondary");
         Width = 1100; Height = 740; MinWidth = 870; MinHeight = 540;
         RememberWindowSize();
-        Closed += (_, _) => DisableLocalApi();
+        Opened += (_, _) => RestoreLocalApi();
+        Closed += (_, _) => StopLocalApi();
         Closed += (_, _) => manager.Dispose();
         WatchConfigurationTabs();
-        bool approvedClose = false;
         Closed += (_, _) => secureClipboard.Clear();
         Closing += async (_, e) =>
         {
             if (busy) { e.Cancel = true; return; }
             if (approvedClose) return;
-            bool pending = hasChanges?.Invoke() == true;
-            bool fieldEdit = pending && section == sopsNav && returnToCard == null;
-            bool drafts = recovery.Count != 0 || fieldEdit || AllTabSets.Any(set => set.Open.Any(t => !t.Protected && t.Dirty));
-            if (!pending && !drafts) return;
+            var (form, drafts) = PendingEdits();
+            if (!form && !drafts) return;
             if (drafts && manager.IsOpen)
             {
                 if (!TrySaveDrafts()) { e.Cancel = true; return; }
-                if (!pending || fieldEdit) return;
+                if (!form) return;
             }
             e.Cancel = true;
             bool exit = false;
             await RunAction(async () =>
             {
-                if (pending && !fieldEdit && !await ConfirmDiscard()) return;
+                if (form && !await ConfirmDiscard()) return;
                 if (drafts && !manager.IsOpen)
                 {
                     if (!manager.Exists) exit = await ConfirmDiscard(message: Ui.Text("Без контейнера черновики не сохранятся. Выйти и потерять правки?"));
@@ -221,7 +219,18 @@ internal sealed partial class StudioWindow : Window
         return button;
     }
 
+    private bool approvedClose;
     private Func<bool>? hasChanges;
+
+    // Configuration edits can be restored. Other forms must never be silently discarded.
+    private (bool Form, bool Drafts) PendingEdits()
+    {
+        bool changed = hasChanges?.Invoke() == true;
+        bool field = changed && section == sopsNav && returnToCard == null;
+        bool drafts = recovery.Count != 0 || field || AllTabSets.Any(set =>
+            set.Open.Any(t => !t.Protected && (t.Dirty || t.Edit != null || t.Persisted)));
+        return (changed && !field, drafts);
+    }
 
     private Task<bool> ConfirmDiscard(Window? owner = null, string? message = null, string? title = null,
         string discard = "Да", string keep = "Нет") =>

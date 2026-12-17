@@ -640,11 +640,11 @@ internal sealed partial class StudioWindow
 
     private Task OpenContainer() => OpenContainer(null);
 
-    private async Task OpenContainer(string? dialogTitle)
+    private async Task OpenContainer(string? dialogTitle, Window? owner = null)
     {
         unlockRequested = false;
         var opened = await ConfirmCredential(dialogTitle ?? Ui.Text("Открыть контейнер"), Ui.Text("Мастер-пароль контейнера"),
-            Ui.Text("Открыть"), MasterInput(), manager.Unlock, unlockVault: true);
+            Ui.Text("Открыть"), MasterInput(), manager.Unlock, owner: owner, unlockVault: true);
         if (opened && !pendingSystemLock) AfterAuthentication();
         else SetStatus("");
     }

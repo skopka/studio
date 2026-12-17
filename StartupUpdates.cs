@@ -13,9 +13,6 @@ internal sealed partial class StudioWindow
     internal Func<string, CancellationToken, Task> UpdateLauncher { get; set; } = LaunchInstaller;
     internal Func<Uri, Task<bool>>? OpenRelease { get; set; }
 
-    private bool HasPendingUpdateEdits() => recovery.Count > 0 || hasChanges?.Invoke() == true ||
-        AllTabSets.Any(set => set.Open.Any(t => t.Dirty));
-
     private static bool CanInstall(StudioUpdates.Result update) =>
         StudioUpdates.Installer != null && update.Package != null && update.Digest != null;
 
@@ -37,7 +34,7 @@ internal sealed partial class StudioWindow
                 if (update.IsError || update.Release == null || cancel.IsCancellationRequested) return;
                 // Never cover another dialog or interrupt an edit with a request to quit.
                 while (busy || pinDialog != null || pendingSystemLock || WindowState == WindowState.Minimized ||
-                    HasPendingUpdateEdits())
+                    PendingEdits().Form)
                     await Task.Delay(400, cancel.Token);
                 if (!IsVisible || cancel.IsCancellationRequested) return;
                 await PresentUpdate(update);
@@ -58,7 +55,13 @@ internal sealed partial class StudioWindow
             SetStatus(previous ?? "", error);
             launched = await OfferUpdate(update);
         });
-        if (launched && IsVisible) Close();
+        if (launched && IsVisible)
+        {
+            // The modal kept editing disabled after the checkpoint. Do not write the vault
+            // a second time or ask about drafts after the installer has already started.
+            approvedClose = true;
+            Close();
+        }
     }
 
     private static async Task LaunchInstaller(string path, CancellationToken token)
@@ -92,6 +95,8 @@ internal sealed partial class StudioWindow
             : StudioUpdates.Installer == null
                 ? "Скачайте архив Portable со страницы релиза на GitHub и распакуйте его в отдельную папку."
                 : "Для ручной установки откроется страница релиза на GitHub."));
+        if (canInstall && PendingEdits().Drafts && manager.Exists)
+            explanation.Text += "\n\n" + Ui.Text("Черновики конфигурации сохранятся в зашифрованном хранилище. Исходные файлы не изменятся.");
         var caption = Ui.Text(canInstall ? "Установить" : "Открыть на GitHub");
         var primary = DialogButton(caption, "accent");
         var later = DialogButton(Ui.Text("Позже"));
@@ -128,6 +133,35 @@ internal sealed partial class StudioWindow
                     if (dialog.IsVisible) dialog.Close(false);
                     return;
                 }
+                var (form, drafts) = PendingEdits();
+                if (form)
+                {
+                    notice.Text = Ui.Text("Завершите редактирование записи перед установкой обновления.");
+                    notice.IsVisible = true;
+                    return;
+                }
+                if (drafts)
+                {
+                    if (!manager.IsOpen)
+                    {
+                        if (!manager.Exists)
+                        {
+                            notice.Text = Ui.Text("Для черновиков нужен контейнер. Создайте его или сохраните изменения в файл.");
+                            notice.IsVisible = true;
+                            return;
+                        }
+                        var reason = Ui.Text("Сохранить черновики");
+                        if (manager.CanResumeVault) await UnlockWithPin(reason, dialog);
+                        else await OpenContainer(reason, dialog);
+                        if (!manager.IsOpen || pendingSystemLock || !dialog.IsVisible) return;
+                    }
+                    if (!TrySaveDrafts())
+                    {
+                        notice.Text = Ui.Text("Не удалось сохранить черновики. Сохраните изменения в файл.");
+                        notice.IsVisible = true;
+                        return;
+                    }
+                }
                 progress.IsIndeterminate = true;
                 progress.IsVisible = true;
                 primary.Content = Ui.Text("Загрузка…");
@@ -148,6 +182,7 @@ internal sealed partial class StudioWindow
             }
             finally
             {
+                if (pendingSystemLock && dialog.IsVisible) dialog.Close(false);
                 progress.IsVisible = false;
                 primary.Content = caption;
                 later.Content = Ui.Text("Позже");
@@ -176,6 +211,7 @@ internal sealed partial class StudioWindow
             if (OperatingSystem.IsWindows())
                 File.WriteAllText(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
             token.ThrowIfCancellationRequested();
+            if (pendingSystemLock) throw new OperationCanceledException();
             await UpdateLauncher(path, token);
         }
         catch

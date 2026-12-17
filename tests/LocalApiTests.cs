@@ -9,12 +9,156 @@ using Skopka.Studio;
 
 internal static class LocalApiTests
 {
+    private static async Task CheckRestart(IClassicDesktopStyleApplicationLifetime desktop, string directory)
+    {
+        const string master = "disposable test master";
+        const string prompt = "Предлагать разблокировку при возвращении";
+        const string pin = "Использовать PIN для разблокировки";
+        const string api = "Локальный API";
+        var vault = Path.Combine(directory, "vault.bin");
+        Directory.CreateDirectory(directory);
+        Window Active() => desktop.Windows.Last(w => w.IsVisible);
+        void Click(string name) => Active().GetVisualDescendants().OfType<Button>().Single(b =>
+            AutomationProperties.GetName(b) == name || Equals(b.Content, name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ToggleSwitch Toggle(string name) => Active().GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
+            AutomationProperties.GetName(t) == name);
+        async Task<StudioWindow> Open(SecretManager manager)
+        {
+            var window = new StudioWindow(manager, directory) { ShowInTaskbar = false };
+            window.Show();
+            Click("Настройки");
+            await Task.Delay(150);
+            return window;
+        }
+        async Task Enable(string name)
+        {
+            Toggle(name).IsChecked = true;
+            await Task.Delay(120);
+            Active().GetVisualDescendants().OfType<TextBox>().Single().Text = "012345";
+            Click("Включить");
+            await Task.Delay(120);
+            if (Toggle(name).IsChecked != true) throw new Exception("Could not enable " + name);
+        }
+        using (var first = new SecretManager(vault))
+        {
+            first.Create(master);
+            first.EnablePin("012345");
+            first.SetUsePinForSecrets(true);
+            first.SaveProject(new StudioProject(Guid.Empty, "Work"));
+            first.AddSecret("Work", "Token", "sample");
+            var window = await Open(first);
+            var timer = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "15 мин"));
+            ((MenuFlyout)timer.Flyout).Items.Cast<MenuItem>().Single(m => Equals(m.Header, "4 часа"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Toggle(prompt).IsChecked = true;
+            await Enable(api);
+            Toggle("Публичные ключи").IsChecked = false;
+            await Task.Delay(120);
+            await Enable("Приватные ключи");
+            window.Close();
+        }
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "python" : "python3")
+        {
+            WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardError = true, RedirectStandardOutput = true, RedirectStandardInput = true
+        };
+        start.ArgumentList.Add("-B");
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add($$"""
+            from skopka_studio import Studio
+            api = Studio({{Environment.ProcessId}})
+            for i in range(2):
+                input()
+                try:
+                    api.public_key(project="Work", name="Token")
+                    raise RuntimeError("disabled category accepted")
+                except PermissionError:
+                    pass
+                print("denied", flush=True)
+                input()
+                assert api.token(project="Work", name="Token") == "sample"
+                print("ok", flush=True)
+            """);
+        using var client = Process.Start(start)!;
+        try
+        {
+            for (int round = 0; round < 2; round++)
+            {
+                using var manager = new SecretManager(vault);
+                var window = await Open(manager);
+                if (Active() != window || manager.IsOpen || manager.CanResumeVault || Toggle(pin).IsChecked != true ||
+                    Toggle(prompt).IsChecked != true || Toggle(api).IsChecked != true ||
+                    Toggle("Приватные ключи").IsChecked != true || Toggle("Публичные ключи").IsChecked != false ||
+                    !window.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "4 часа")))
+                    throw new Exception("Security settings not restored before unlock");
+                await client.StandardInput.WriteLineAsync("start");
+                if (await client.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8)) != "denied" ||
+                    Active() != window || manager.IsOpen) throw new Exception("Disabled category asked to unlock");
+                await client.StandardInput.WriteLineAsync("request");
+                for (int i = 0; i < 160 && Active() == window && !client.HasExited; i++) await Task.Delay(40);
+                if (Active() == window || !Active().Title.EndsWith("PID " + client.Id) || manager.IsOpen)
+                    throw new Exception("Missing master password request");
+                Active().GetVisualDescendants().OfType<TextBox>().Single().Text = master;
+                Click("Открыть");
+                for (int i = 0; i < 160 && !Active().GetVisualDescendants().OfType<Button>().Any(b =>
+                    Equals(b.Content, "Разрешить")); i++) await Task.Delay(40);
+                if (!manager.IsOpen || !manager.UsePinForSecrets || Active() == window)
+                    throw new Exception("Missing fresh process consent after restart");
+                Click("Разрешить");
+                if (await client.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8)) != "ok")
+                    throw new Exception("Token not received");
+                await Task.Delay(120);
+                if (round == 1) Toggle(api).IsChecked = false;
+                window.Close();
+            }
+            await client.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            if (client.ExitCode != 0) throw new Exception(await client.StandardError.ReadToEndAsync());
+        }
+        finally { if (!client.HasExited) client.Kill(); }
+        using (var disabled = new SecretManager(vault))
+        {
+            var window = await Open(disabled);
+            if (Toggle(api).IsChecked != false) throw new Exception("Manual API disable not retained");
+            window.Close();
+        }
+        File.WriteAllBytes(Path.Combine(directory, "local-api.bin"), [1, 2, 3]);
+        using (var invalid = new SecretManager(vault))
+        {
+            var window = await Open(invalid);
+            if (Toggle(api).IsChecked != false) throw new Exception("Invalid settings enabled API");
+            window.Close();
+        }
+        // A failed write must not start a listener or silently change the displayed timer.
+        var blocked = Path.Combine(directory, "blocked");
+        Directory.CreateDirectory(Path.Combine(blocked, "local-api.bin"));
+        Directory.CreateDirectory(Path.Combine(blocked, "idle-minutes.txt"));
+        using (var inaccessible = new SecretManager(Path.Combine(blocked, "vault.bin")))
+        {
+            var window = new StudioWindow(inaccessible, blocked) { ShowInTaskbar = false };
+            window.Show();
+            Click("Настройки");
+            await Task.Delay(150);
+            var timer = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "15 мин"));
+            ((MenuFlyout)timer.Flyout).Items.Cast<MenuItem>().Single(m => Equals(m.Header, "4 часа"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            if (!Equals(timer.Content, "15 мин")) throw new Exception("Timer changed without persistence");
+            Toggle(api).IsChecked = true;
+            await Task.Delay(150);
+            if (Toggle(api).IsChecked != false || !window.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                t.Text?.Contains("Не удалось сохранить настройки API") == true))
+                throw new Exception("API started or missing error on settings write failure");
+            window.Close();
+        }
+        Console.WriteLine("PASS: security settings, API at launch, disabled categories, master before consent, same client reauthorization and opt-out");
+    }
+
     internal static async Task Check(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window, SecretManager manager, string directory)
     {
         void Check(bool success, string step)
         {
             if (!success) throw new Exception(step);
         }
+        if (desktop.Args.Contains("--local-api")) await CheckRestart(desktop, Path.Combine(directory, "restart"));
         var grants = new ApiGrants();
         var key = new ApiGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid());
         var categories = Enum.GetValues<ApiPermission>();

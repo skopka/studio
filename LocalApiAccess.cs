@@ -148,11 +148,69 @@ internal sealed partial class StudioWindow
     private readonly HashSet<ApiPermission> permissions =
         [ApiPermission.Passwords, ApiPermission.PublicKeys, ApiPermission.Sops];
 
-    private void DisableLocalApi()
+    // Only the listener and category choices survive a restart. Process grants never leave memory.
+    private string ApiSettingsPath => Path.Combine(preferences, "local-api.bin");
+    private sealed record ApiSettings(bool Enabled, string[] Categories);
+
+    private static bool ApiSettingsError(Exception ex) => ex is IOException or UnauthorizedAccessException
+        or InvalidDataException or CryptographicException or System.Text.Json.JsonException;
+
+    private void RestoreLocalApi()
+    {
+        if (localApi != null || !File.Exists(ApiSettingsPath)) return;
+        try
+        {
+            using var file = File.OpenRead(ApiSettingsPath);
+            if (file.Length is < 1 or > 4096) throw new InvalidDataException();
+            if (!OperatingSystem.IsWindows() &&
+                (File.GetUnixFileMode(file.SafeFileHandle) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0)
+                throw new InvalidDataException();
+            var data = new byte[file.Length];
+            file.ReadExactly(data);
+            if (OperatingSystem.IsWindows())
+                data = ProtectedData.Unprotect(data, "Studio.LocalApi.v1"u8.ToArray(), DataProtectionScope.CurrentUser);
+            var saved = System.Text.Json.JsonSerializer.Deserialize<ApiSettings>(data);
+            if (saved?.Categories == null) throw new InvalidDataException();
+            var allowed = new HashSet<ApiPermission>();
+            foreach (var name in saved.Categories)
+            {
+                if (!Enum.TryParse<ApiPermission>(name, out var item) || Enum.GetName(item) != name || !allowed.Add(item))
+                    throw new InvalidDataException();
+            }
+            if (!saved.Enabled) allowed.Remove(ApiPermission.PrivateKeys);
+            permissions.Clear();
+            permissions.UnionWith(allowed);
+            if (saved.Enabled) localApi = new LocalApiServer(RequestPassword);
+        }
+        catch (Exception ex) when (ApiSettingsError(ex) || ex is System.Net.Sockets.SocketException)
+        {
+            SetStatus(Ui.Text("Не удалось включить локальный API."), error: true);
+        }
+    }
+
+    private bool SaveApiSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(preferences);
+            var data = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                new ApiSettings(localApi != null, permissions.Select(p => p.ToString()).ToArray()));
+            if (OperatingSystem.IsWindows())
+                data = ProtectedData.Protect(data, "Studio.LocalApi.v1"u8.ToArray(), DataProtectionScope.CurrentUser);
+            AtomicFile.Write(ApiSettingsPath, data);
+            return true;
+        }
+        catch (Exception ex) when (ApiSettingsError(ex))
+        {
+            SetStatus(Ui.Text("Не удалось сохранить настройки API. После перезапуска проверьте разрешения."), error: true);
+            return false;
+        }
+    }
+
+    private void StopLocalApi()
     {
         localApi?.Dispose();
         localApi = null;
-        permissions.Remove(ApiPermission.PrivateKeys);
         grants.Clear();
     }
 
@@ -172,11 +230,22 @@ internal sealed partial class StudioWindow
         var name = Ui.Text("Локальный API");
         var toggle = ConfirmedSwitch(name, localApi != null, async () =>
         {
-            if (localApi != null) DisableLocalApi();
+            if (localApi != null)
+            {
+                StopLocalApi();
+                permissions.Remove(ApiPermission.PrivateKeys);
+                Settings();
+                SaveApiSettings();
+                return;
+            }
             else
             {
                 if (!await ConfirmApi(Ui.Text("Включить локальный API"))) return;
-                try { localApi = new LocalApiServer(RequestPassword); }
+                try
+                {
+                    localApi = new LocalApiServer(RequestPassword);
+                    if (!SaveApiSettings()) { StopLocalApi(); return; }
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
                 {
                     SetStatus(Ui.Text("Не удалось включить локальный API."), error: true);
@@ -185,7 +254,7 @@ internal sealed partial class StudioWindow
             }
             Settings();
         });
-        var hint = Ui.Text("До закрытия Studio. Отключите, чтобы отозвать все разрешения.");
+        var hint = Ui.Text("Запускать вместе со Studio. При выходе разрешения процессов сбрасываются.");
         if (localApi != null) hint = $"PID {Environment.ProcessId} · {hint}";
         var rows = new StackPanel { Spacing = 10, Children = { SettingRow(name, toggle, hint) } };
         if (localApi == null) return rows;
@@ -199,8 +268,15 @@ internal sealed partial class StudioWindow
                 {
                     permissions.Remove(permission);
                     grants.Revoke(permission);
+                    Settings();
+                    SaveApiSettings();
+                    return;
                 }
-                else if (await ConfirmApi(label) && localApi != null) permissions.Add(permission);
+                else if (await ConfirmApi(label) && localApi != null)
+                {
+                    permissions.Add(permission);
+                    if (!SaveApiSettings()) { permissions.Remove(permission); return; }
+                }
                 else return;
                 Settings();
             });

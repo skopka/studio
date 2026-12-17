@@ -561,6 +561,8 @@ try
     if (!manager.HasPin || manager.Resume("012345")) throw new Exception("Full lock retained PIN access");
     using (var restarted = new SecretManager(vaultPath))
     {
+        if (restarted.KnownSecretPinSetting != true || restarted.CanResumeVault || restarted.CanConfigureSecrets)
+            throw new Exception("PIN indicator not restored independently of unlock");
         if (!restarted.HasPin || restarted.Resume("012345")) throw new Exception("PIN available before master password");
         restarted.Unlock("test passphrase");
         restarted.LockScreen();
@@ -574,6 +576,21 @@ try
         restarted.LockScreen();
         if (!restarted.Resume("012345") || restarted.IsOpen) throw new Exception("Opt-out failed");
     }
+    using (var disabled = new SecretManager(vaultPath))
+        if (disabled.KnownSecretPinSetting != false) throw new Exception("Stale PIN indicator after opt-out");
+    var indicator = vaultPath + ".pin-state";
+    var hint = File.ReadAllBytes(indicator);
+    hint[^1] = 1;
+    File.WriteAllBytes(indicator, hint);
+    using (var forged = new SecretManager(vaultPath))
+    {
+        if (forged.Resume("012345")) throw new Exception("PIN hint bypassed initial master password");
+        forged.Unlock("test passphrase");
+        if (forged.UsePinForSecrets || forged.KnownSecretPinSetting != false) throw new Exception("PIN hint changed vault policy");
+        forged.LockScreen();
+        if (forged.CanResumeVault) throw new Exception("PIN hint granted quick unlock");
+    }
+    Console.WriteLine("PASS: PIN display survives restart, vault overrides stale hints");
     manager.Unlock("test passphrase");
     const string sample = "  demo\nvalue  ";
     var saved = manager.AddSecret("Infra", "Deploy token", sample);

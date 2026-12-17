@@ -68,10 +68,15 @@ internal sealed partial class StudioWindow
             var option = new MenuItem { Header = IdleLabel(minutes) };
             option.Click += (_, _) =>
             {
-                idleMinutes = minutes;
-                lastActivity = Environment.TickCount64;
-                button.Content = option.Header;
-                try { Directory.CreateDirectory(preferences); AtomicFile.WriteText(Path.Combine(preferences, "idle-minutes.txt"), minutes.ToString()); }
+                if (minutes == idleMinutes) return;
+                try
+                {
+                    Directory.CreateDirectory(preferences);
+                    AtomicFile.WriteText(Path.Combine(preferences, "idle-minutes.txt"), minutes.ToString());
+                    idleMinutes = minutes;
+                    lastActivity = Environment.TickCount64;
+                    button.Content = option.Header;
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { SetStatus(Ui.Text("Не удалось сохранить таймер блокировки."), error: true); }
             };
@@ -244,7 +249,7 @@ internal sealed partial class StudioWindow
 
     private Task UnlockWithPin() => UnlockWithPin(null);
 
-    private async Task UnlockWithPin(string? dialogTitle)
+    private async Task UnlockWithPin(string? dialogTitle, Window? owner = null)
     {
         unlockRequested = false;
         var pin = PinInput();
@@ -328,14 +333,15 @@ internal sealed partial class StudioWindow
             pin.Focus();
         }
         dialog.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => pin.Focus(), Avalonia.Threading.DispatcherPriority.Input);
+        var previous = pinDialog;
         pinDialog = dialog;
-        try { await dialog.ShowDialog<bool>(this); }
-        finally { pin.Text = ""; pinDialog = null; }
+        try { await dialog.ShowDialog<bool>(owner ?? this); }
+        finally { pin.Text = ""; pinDialog = previous; }
         if (pendingSystemLock) return;
-        if (alternative == UnlockMethod.MasterPassword) { await OpenContainer(dialogTitle); return; }
+        if (alternative == UnlockMethod.MasterPassword) { await OpenContainer(dialogTitle, owner); return; }
         if (alternative == UnlockMethod.Biometric)
         {
-            var verified = await manager.ResumeWithHello(TryGetPlatformHandle()?.Handle ?? 0);
+            var verified = await manager.ResumeWithHello((owner ?? this).TryGetPlatformHandle()?.Handle ?? 0);
             if (pendingSystemLock) return;
             if (!verified) { SetStatus(Ui.Text("Введите PIN Studio.")); return; }
         }

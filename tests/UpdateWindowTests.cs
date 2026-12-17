@@ -16,6 +16,7 @@ internal static class UpdateWindowTests
     {
         internal int Checks, Downloads;
         internal bool Cancelled;
+        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly byte[] Bytes = "test data, never executed"u8.ToArray();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -23,6 +24,7 @@ internal static class UpdateWindowTests
             if (request.RequestUri.Host == "api.github.com")
             {
                 Checks++;
+                await Ready.Task.WaitAsync(token);
                 if (mode == "offline") throw new HttpRequestException();
                 if (mode == "exit")
                 {
@@ -55,14 +57,30 @@ internal static class UpdateWindowTests
         }
         var portable = !File.Exists(Path.Combine(AppContext.BaseDirectory, "studio.install"));
         foreach (var settings in new[] { false, true })
-        foreach (var mode in new[] { "current", "offline", "exit", "later", "manual", "portable", "dirty", "cancel", "damaged", "unsigned", "launch-error", "install" })
+        foreach (var mode in new[] { "current", "offline", "exit", "later", "manual", "portable", "dirty", "locked", "quick", "protected", "no-vault", "blocked", "cancel", "damaged", "unsigned", "launch-error", "install" })
         {
-            if (portable && mode is ("dirty" or "cancel" or "damaged" or "unsigned" or "launch-error" or "install")) continue;
-            if (!portable && mode == "portable" || !settings && mode == "dirty") continue;
+            bool draft = mode is "dirty" or "locked" or "quick" or "protected" or "no-vault" or "blocked";
+            if (portable && (draft || mode is "cancel" or "damaged" or "unsigned" or "launch-error" or "install")) continue;
+            if (!portable && mode == "portable" || !settings && draft && mode != "dirty") continue;
             var feed = new Feed(mode);
             using var client = new HttpClient(feed);
             var profile = Path.Combine(directory, settings ? "settings" : "startup", mode);
-            var window = new StudioWindow(new SecretManager(Path.Combine(profile, "vault.bin")), profile)
+            var vault = Path.Combine(profile, "vault.bin");
+            var index = Path.Combine(profile, "configuration-tabs.json");
+            var source = Path.Combine(profile, "original.json");
+            const string text = "unsaved-draft-943";
+            const string password = "temporary test password";
+            using var manager = new SecretManager(vault);
+            if (draft)
+            {
+                Directory.CreateDirectory(profile);
+                File.WriteAllText(source, "{}");
+                File.WriteAllText(index, JsonSerializer.Serialize(new { Files = new[] { source }, Active = source }));
+                if (mode != "no-vault") manager.Create(password);
+                if (mode == "quick") { manager.EnablePin("1234"); manager.SetUsePinForSecrets(true); manager.LockScreen(); }
+                if (mode == "locked") manager.Lock();
+            }
+            var window = new StudioWindow(manager, profile)
             {
                 UpdateClient = client, ShowInTaskbar = false, RequestedThemeVariant = mode == "later" ? ThemeVariant.Light : ThemeVariant.Dark
             };
@@ -74,6 +92,13 @@ internal static class UpdateWindowTests
                 {
                     path = file;
                     if (mode == "launch-error") throw new InvalidOperationException();
+                    if (draft)
+                    {
+                        using var session = JsonDocument.Parse(File.ReadAllBytes(index));
+                        var id = session.RootElement.GetProperty("Drafts")[0].GetProperty("Id").GetGuid();
+                        if (manager.IsOpen && manager.LoadDraft(id)?.Text != text || mode == "protected" && manager.IsOpen)
+                            throw new Exception("Draft was not checkpointed before handoff");
+                    }
                     launches++;
                     return Task.CompletedTask;
                 };
@@ -84,15 +109,19 @@ internal static class UpdateWindowTests
                 Avalonia.Automation.AutomationProperties.GetName(b) == page).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             TextBox Editor() => window.GetVisualDescendants().OfType<TextBox>().Single(b =>
                 Avalonia.Automation.AutomationProperties.GetName(b) == "JSON");
+            if (draft)
+            {
+                Navigate("Конфигурация");
+                await Until(() => window.GetVisualDescendants().OfType<TextBox>().Any(b => b.Text == "{}"), "Missing source");
+                await Until(() => Editor().IsFocused, "Editor not initialized");
+                Editor().Text = text;
+                Editor().CaretIndex = 5;
+                await Task.Delay(200);
+                if (mode == "protected") { window.OnComputerLocked(); window.OnComputerUnlocked(); await Task.Delay(180); }
+            }
+            feed.Ready.SetResult();
             if (settings)
             {
-                if (mode == "dirty")
-                {
-                    Navigate("Конфигурация");
-                    await Task.Delay(150);
-                    Editor().Text = "draft";
-                    await Task.Delay(250);
-                }
                 Navigate("Настройки");
                 await Task.Delay(100);
                 window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Проверить обновления"))
@@ -100,19 +129,6 @@ internal static class UpdateWindowTests
             }
             Window Popup() => desktop.Windows.SingleOrDefault(w => w.Owner == window && w.IsVisible);
             await Until(() => feed.Checks > 0, "Startup check not sent");
-            if (mode == "dirty")
-            {
-                if (Popup() != null || feed.Downloads != 0 || !window.GetVisualDescendants().OfType<TextBlock>()
-                    .Any(t => t.Text == "Сохраните изменения перед установкой обновления." && t.Classes.Contains("error")))
-                    throw new Exception("Update allowed with an unsaved draft");
-                Navigate("Конфигурация");
-                await Task.Delay(150);
-                if (Editor().Text != "draft") throw new Exception("Update discarded draft");
-                Editor().Text = "";
-                await Task.Delay(250);
-                window.Close();
-                continue;
-            }
             if (mode is "exit" or "current" or "offline")
             {
                 await Task.Delay(100);
@@ -147,7 +163,39 @@ internal static class UpdateWindowTests
             else if (manual) Click("Открыть на GitHub");
             else
             {
+                if (mode is "no-vault" or "blocked")
+                {
+                    using (mode == "blocked" ? File.Open(index, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                    {
+                        Click("Установить");
+                        await Until(() => prompt.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                            t.IsVisible && t.Classes.Contains("error")), "Missing draft failure notice");
+                        if (launches != 0 || feed.Downloads != 0) throw new Exception("Unsafe installation");
+                    }
+                    Click("Позже");
+                    await Until(() => Popup() == null, "Update prompt still open");
+                    Navigate("Конфигурация");
+                    await Task.Delay(200);
+                    if (Editor().Text != text) throw new Exception("Failed preflight lost the draft");
+                    if (!manager.Exists) manager.Create(password);
+                    window.Close();
+                    continue;
+                }
                 Click("Установить");
+                if (mode is "locked" or "quick")
+                {
+                    Window Unlock() => desktop.Windows.SingleOrDefault(w => w.Owner == prompt && w.IsVisible);
+                    await Until(() => Unlock() != null, "No unlock before saving");
+                    void Submit(string name) => Unlock().GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, name))
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Submit("Отмена");
+                    await Until(() => Unlock() == null && primary.IsEnabled, "Cannot retry unlock");
+                    if (launches != 0 || feed.Downloads != 0 || manager.IsOpen) throw new Exception("Cancelled unlock proceeded");
+                    Click("Установить");
+                    await Until(() => Unlock() != null, "No unlock on retry");
+                    Unlock().GetVisualDescendants().OfType<TextBox>().Single().Text = mode == "quick" ? "1234" : password;
+                    if (mode == "locked") Submit("Открыть");
+                }
                 if (mode == "cancel")
                 {
                     await Until(() => feed.Downloads == 1, "Missing download");
@@ -163,7 +211,7 @@ internal static class UpdateWindowTests
             await Until(() => Popup() == null, "Dialog did not close");
             if (manual && mode != "later" ? opened.Single().AbsoluteUri != StudioUpdates.Repository + "/releases/tag/v99.1.2" : opened.Count != 0)
                 throw new Exception("Unexpected GitHub navigation");
-            if (mode == "install")
+            if (mode == "install" || draft)
             {
                 await Until(() => !window.IsVisible, "Studio did not exit after handoff");
                 if (launches != 1 || feed.Downloads != 1 || Path.GetFileName(path) != StudioUpdates.PlatformInstaller ||
@@ -171,6 +219,21 @@ internal static class UpdateWindowTests
                     !File.ReadAllBytes(path).SequenceEqual(feed.Bytes)) throw new Exception("Unexpected installation handoff");
                 File.Delete(path);
                 Directory.Delete(Path.GetDirectoryName(path));
+                if (draft)
+                {
+                    if (File.ReadAllText(source) != "{}" || File.ReadAllText(index).Contains(text) ||
+                        File.ReadAllText(vault).Contains(text)) throw new Exception("Plaintext or source overwrite");
+                    using var reopened = new SecretManager(vault);
+                    reopened.Unlock(password);
+                    window = new StudioWindow(reopened, profile) { ShowInTaskbar = false };
+                    window.Show();
+                    Navigate("Конфигурация");
+                    await Until(() => window.GetVisualDescendants().OfType<TextBox>().Any(t => t.Text == text), "Draft lost after update");
+                    await Task.Delay(200);
+                    if (Editor().CaretIndex != 5) throw new Exception($"Caret lost after update {Editor().CaretIndex} in {mode}");
+                    window.Close();
+                    Console.WriteLine($"PASS: encrypted update draft and restart {mode}, settings={settings}");
+                }
             }
             else
             {
