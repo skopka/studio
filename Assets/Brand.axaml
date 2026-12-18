@@ -105,8 +105,7 @@
                 Text="{TemplateBinding Text, Mode=TwoWay}" TextWrapping="{TemplateBinding TextWrapping}"
                 CaretIndex="{TemplateBinding CaretIndex}" CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
                 CaretBrush="{DynamicResource AccentInk}" SelectionStart="{TemplateBinding SelectionStart}"
-                SelectionEnd="{TemplateBinding SelectionEnd}" SelectionBrush="{DynamicResource AccentInk}"
-                SelectionForegroundBrush="{DynamicResource OnAccent}"/>
+                SelectionEnd="{TemplateBinding SelectionEnd}"/>
             </Grid>
           </ScrollViewer>
         </Border>

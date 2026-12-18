@@ -54,6 +54,65 @@ internal static class FolderWindowTests
         var editor = Field<TextBox>("JSON");
         var lines = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();
         var presenter = editor.GetVisualDescendants().OfType<SourcePresenter>().Single();
+        var large = "{\r\n" + string.Join(",\r\n", Enumerable.Range(1, 3998)
+            .Select(i => $"  \"key{i:D4}\": \"configuration value {i:D4}\"")) + "\r\n}";
+        editor.Text = large;
+        editor.Focus();
+        await WaitFor(() => Field<TreeView>("Дерево ключей").ItemCount == 1);
+        await Idle();
+        var original = presenter.TextLayout;
+        var lastPosition = editor.Text.LastIndexOf("value", StringComparison.Ordinal);
+        editor.SelectionStart = 3;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        int rebuilds = 0;
+        for (int step = 0; step < 12; step++)
+        {
+            editor.SelectionEnd = lastPosition + step % 5;
+            if (presenter.TextLayout != original) rebuilds++;
+        }
+        Console.WriteLine($"Selection 4000 lines: {timer.ElapsedMilliseconds} ms for 12 changes, {rebuilds} layout misses");
+        if (rebuilds != 0 || editor.SelectedText != editor.Text[3..(lastPosition + 1)])
+            throw new Exception("Selecting text rebuilt the document or changed the selection");
+        editor.SelectionStart = lastPosition;
+        editor.SelectionEnd = 3;
+        if (editor.SelectedText != editor.Text[3..lastPosition]) throw new Exception("Reverse selection lost text");
+        editor.SelectAll();
+        await Idle();
+        if (presenter.TextLayout != original || editor.SelectedText != large)
+            throw new Exception("Select all changed layout or source");
+        var paint = new Avalonia.Media.DrawingGroup();
+        using (var context = paint.Open()) lines.RangeLayer.Render(context);
+        var painted = paint.GetBounds();
+        if (painted.Height <= 0 || painted.Height > lines.RangeLayer.Bounds.Height + original.TextLines[0].Height * 2)
+            throw new Exception($"Selection should only paint visible lines: {painted}");
+        editor.ClearSelection();
+        editor.CaretIndex = 0;
+        await Idle();
+        int SourcePoint(int line)
+        {
+            var pt = presenter.TranslatePoint(new Point(18, line * presenter.TextLayout.TextLines[0].Height + 4), window)!.Value * window.RenderScaling;
+            return (int)pt.X | ((int)pt.Y << 16);
+        }
+        var editorHandle = window.TryGetPlatformHandle()!.Handle;
+        var startSelection = SourcePoint(1);
+        SendMessageW(editorHandle, 0x0200, 0, startSelection);
+        SendMessageW(editorHandle, 0x0201, 1, startSelection);
+        var dragTimer = System.Diagnostics.Stopwatch.StartNew();
+        for (int step = 2; step <= 13; step++)
+        {
+            SendMessageW(editorHandle, 0x0200, 1, SourcePoint(step));
+            await Task.Delay(16);
+        }
+        SendMessageW(editorHandle, 0x0202, 0, SourcePoint(13));
+        await Idle();
+        Console.WriteLine($"Selection by mouse: {dragTimer.ElapsedMilliseconds} ms for 12 steps including event delays");
+        if (presenter.TextLayout != original || !editor.SelectedText.Contains("key0012") || editor.SelectedText.Contains("key0014"))
+            throw new Exception($"Mouse drag: changed layout {presenter.TextLayout != original}, range {editor.SelectionStart}-{editor.SelectionEnd}");
+        await Preview("source-selection");
+        Console.WriteLine("PASS: 4000-line source selection, viewport, reverse selection and mouse drag without relayout");
+        editor.ClearSelection();
+        editor.CaretIndex = 0;
+
         foreach (var sample in new[] {
             "{\r\n  \"db\": {\r\n    \"port\": 42\r\n  },\r\n  \"next\": 1\r\n}",
             "root:\n  db:\n    port: 42\n  next: 1" })
@@ -69,6 +128,11 @@ internal static class FolderWindowTests
                 !layout.TextLines.Any(l => l.FirstTextSourceIndex == sample.LastIndexOf('\n', next) + 1))
                 throw new Exception($"Fold lost original line {next} ({count}): " +
                     string.Join(", ", layout.TextLines.Select(l => $"{l.FirstTextSourceIndex}/{l.Length}")));
+            editor.SelectAll();
+            await Idle();
+            if (editor.SelectedText != sample || presenter.TextLayout != layout)
+                throw new Exception("Selection changed folded text or lost hidden content");
+            editor.ClearSelection();
             editor.CaretIndex = next;
             await Idle();
             if (lines.CurrentLine != sample[..next].Count(c => c == '\n') + 1) throw new Exception("Folded line number");

@@ -2,7 +2,6 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
-using Avalonia.Utilities;
 
 namespace Skopka.Studio;
 
@@ -81,7 +80,7 @@ internal sealed partial class Configuration
 
 // Replace only the drawing run. Selection, clipboard, search, saves and drafts
 // continue to use absolute offsets in the original TextBox string.
-internal sealed class FoldedSource : ITextSource
+internal sealed class ConfigurationTextSource : ITextSource
 {
     private sealed class Placeholder(int length, FormattedText marker, TextRunProperties properties) : DrawableTextRun
     {
@@ -98,17 +97,17 @@ internal sealed class FoldedSource : ITextSource
     private readonly Dictionary<int, int> hidden = [];
     private readonly FormattedText marker;
 
-    internal FoldedSource(string text, TextRunProperties normal, List<ValueSpan<TextRunProperties>> spans,
-        SourceFold[] folds, IBrush brush)
+    internal ConfigurationTextSource(string text, TextRunProperties normal, List<SyntaxToken> tokens,
+        TextRunProperties[] palette, SourceFold[] folds, IBrush brush)
     {
         this.text = text;
         marker = new FormattedText(" … ", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
             normal.Typeface, normal.FontRenderingEmSize, brush);
         styles[0] = normal;
-        foreach (var span in spans)
+        foreach (var token in tokens)
         {
-            styles[span.Start] = span.Value;
-            styles[span.Start + span.Length] = normal;
+            styles[token.Start] = palette[(int)token.Ink];
+            styles[token.Start + token.Length] = normal;
         }
         foreach (var fold in folds)
         {

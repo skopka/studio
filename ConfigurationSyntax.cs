@@ -4,7 +4,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
-using Avalonia.Utilities;
 
 namespace Skopka.Studio;
 
@@ -138,57 +137,70 @@ public sealed class SourcePresenter : TextPresenter
         ActualThemeVariantChanged += (_, _) => InvalidateTextLayout();
     }
 
+    private bool paintingSelection, hadSelection;
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
-        base.OnPropertyChanged(change);
+        // TextPresenter normally recreates all runs to recolor selected glyphs. The source
+        // editor keeps syntax colors and uses a background-only selection in both themes.
+        var previous = paintingSelection;
+        paintingSelection = change.Property == SelectionStartProperty || change.Property == SelectionEndProperty;
+        try { base.OnPropertyChanged(change); }
+        finally { paintingSelection = previous; }
+        hadSelection = SelectionStart != SelectionEnd;
         if (change.Property == SyntaxProperty || change.Property == FoldsProperty) InvalidateTextLayout();
+    }
+
+    protected override void InvalidateTextLayout()
+    {
+        if (!paintingSelection) base.InvalidateTextLayout();
+        // ConfigurationLines draws the selection. Only repaint the text itself when
+        // entering or leaving a selection, to hide or restore the native caret.
+        else if (SelectionStart == SelectionEnd || !hadSelection) InvalidateVisual();
+    }
+
+    // Keep the viewport constraints without laying out a second, unstyled copy of the file.
+    private Size constraint = Size.Infinity;
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        constraint = availableSize;
+        return base.MeasureOverride(availableSize);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        var result = base.ArrangeOverride(finalSize);
+        if (constraint.Width != finalSize.Width)
+            constraint = new Size(Math.Ceiling(finalSize.Width), double.PositiveInfinity);
+        return result;
     }
 
     protected override TextLayout CreateTextLayout()
     {
-        var layout = base.CreateTextLayout();
-        if (Text is not { Length: > 0 and <= 2_000_000 } text || !string.IsNullOrEmpty(PreeditText)) return layout;
+        if (Text is not { Length: > 0 and <= 2_000_000 } text || !string.IsNullOrEmpty(PreeditText))
+            return base.CreateTextLayout();
         var tokens = ConfigurationSyntax.Scan(text, GetValue(SyntaxProperty));
         var folds = GetValue(FoldsProperty);
         if (tokens.Count is 0 or > 30000)
         {
-            if (folds is not { Length: > 0 }) return layout;
+            if (folds is not { Length: > 0 }) return base.CreateTextLayout();
             tokens = [];
         }
 
         var face = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var styles = Enum.GetValues<Ink>().Select(ink => new GenericTextRunProperties(face, FontSize,
             foregroundBrush: this.FindResource(ActualThemeVariant, "Syntax" + ink) as IBrush ?? Foreground)).ToArray();
-        List<ValueSpan<TextRunProperties>> spans = new(tokens.Count);
-        int a = Math.Min(SelectionStart, SelectionEnd), b = Math.Max(SelectionStart, SelectionEnd);
-        bool selected = a != b && ShowSelectionHighlight && SelectionForegroundBrush != null;
-        foreach (var token in tokens)
-        {
-            int start = token.Start, end = start + token.Length;
-            var style = styles[(int)token.Ink];
-            if (!selected || start >= b || end <= a) spans.Add(new(start, token.Length, style));
-            else
-            {
-                if (start < a) spans.Add(new(start, a-start, style));
-                if (end > b) spans.Add(new(b, end-b, style));
-            }
-        }
-        if (selected)
-        {
-            int index = spans.FindIndex(s => s.Start >= b);
-            spans.Insert(index < 0 ? spans.Count : index,
-                new(a, b-a, new GenericTextRunProperties(face, FontSize, foregroundBrush: SelectionForegroundBrush)));
-        }
-        if (folds is { Length: > 0 } && folds[^1].End <= text.Length)
-        {
-            var normal = new GenericTextRunProperties(face, FontSize, foregroundBrush: Foreground);
-            var source = new FoldedSource(text, normal, spans, folds, this.FindResource("AccentInk") as IBrush ?? Brushes.Teal);
-            var paragraph = new GenericTextParagraphProperties(normal, TextAlignment, TextWrapping, LineHeight, LetterSpacing);
-            using (layout) return new TextLayout(source, paragraph, TextTrimming.None, layout.MaxWidth, layout.MaxHeight, 0);
-        }
-        using (layout)
-            return new TextLayout(text, face, FontSize, Foreground, TextAlignment, TextWrapping,
-                flowDirection: FlowDirection, maxWidth: layout.MaxWidth, maxHeight: layout.MaxHeight,
-                lineHeight: LineHeight, letterSpacing: LetterSpacing, textStyleOverrides: spans);
+        // Look up each run by offset, including when no regions are folded. Avalonia's
+        // default styled source searches the entire prefix of the style list for each run.
+        var normal = new GenericTextRunProperties(face, FontSize, foregroundBrush: Foreground);
+        if (folds == null || folds.Length > 0 && folds[^1].End > text.Length) folds = [];
+        var source = new ConfigurationTextSource(text, normal, tokens, styles, folds,
+            this.FindResource("AccentInk") as IBrush ?? Brushes.Teal);
+        var paragraph = new GenericTextParagraphProperties(FlowDirection, TextAlignment, true, false,
+            normal, TextWrapping, LineHeight, 0, LetterSpacing);
+        return new TextLayout(source, paragraph, TextTrimming.None,
+            constraint.Width > 0 ? constraint.Width : double.PositiveInfinity,
+            constraint.Height > 0 ? constraint.Height : double.PositiveInfinity, 0);
     }
 }

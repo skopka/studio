@@ -20,7 +20,11 @@ internal sealed class ConfigurationLines : Grid
 
     private sealed class MatchLayer(ConfigurationLines owner) : Control
     {
-        public override void Render(DrawingContext context) => owner.DrawRange(context);
+        public override void Render(DrawingContext context)
+        {
+            owner.DrawSelection(context);
+            owner.DrawRange(context);
+        }
     }
     internal Control RangeLayer { get; }
     private int first = -1, last;
@@ -36,6 +40,31 @@ internal sealed class ConfigurationLines : Grid
         first = start;
         last = end - 1;
         RangeLayer.InvalidateVisual();
+    }
+
+    private readonly List<double> visualTops = [];
+
+    private void DrawSelection(DrawingContext context)
+    {
+        if (presenter is not { ShowSelectionHighlight: true } || input.SelectionStart == input.SelectionEnd ||
+            presenter.TranslatePoint(default, RangeLayer) is not { } origin || presenter.TextLayout != lastLayout) return;
+        var start = Math.Min(input.SelectionStart, input.SelectionEnd);
+        var end = Math.Max(input.SelectionStart, input.SelectionEnd);
+        var i = visualTops.BinarySearch(-origin.Y);
+        if (i < 0) i = Math.Max(0, ~i - 1);
+        var brush = this.FindResource("AccentInk") as IBrush ?? Brushes.MediumAquamarine;
+        using var opacity = context.PushOpacity(.23);
+        for (; i < visualTops.Count; i++)
+        {
+            var top = origin.Y + visualTops[i];
+            var line = lastLayout.TextLines[i];
+            if (top >= RangeLayer.Bounds.Height || line.FirstTextSourceIndex >= end) break;
+            var a = Math.Max(start, line.FirstTextSourceIndex);
+            var b = Math.Min(end, line.FirstTextSourceIndex + line.Length);
+            if (b <= a) continue;
+            foreach (var bounds in line.GetTextBounds(a, b - a))
+                context.FillRectangle(brush, bounds.Rectangle.Translate(new Vector(origin.X, top)));
+        }
     }
 
     private void DrawRange(DrawingContext context)
@@ -214,7 +243,10 @@ internal sealed class ConfigurationLines : Grid
         input.PropertyChanged += (_, e) =>
         {
             if (e.Property == TextBox.CaretIndexProperty) UpdateCaret();
+            if (e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty)
+                RangeLayer.InvalidateVisual();
         };
+        EnableMouseSelection();
         Width = 62;
         Background = Brushes.Transparent;
         source = input.Text ?? "";
@@ -241,6 +273,44 @@ internal sealed class ConfigurationLines : Grid
         DetachedFromVisualTree += (_, _) => input.LayoutUpdated -= Update;
     }
 
+    private void EnableMouseSelection()
+    {
+        // Moving the native caret invalidates every glyph on every pointer event. While
+        // dragging inside a large document, only move the range endpoint. Leave word
+        // selection, touch, IME and edge scrolling to TextBox.
+        bool single = false;
+        Point? deferredCaret = null;
+        input.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            single = e.Pointer.Type == PointerType.Mouse && e.ClickCount == 1 && e.KeyModifiers == KeyModifiers.None &&
+                e.GetCurrentPoint(input).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed;
+            deferredCaret = null;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        input.AddHandler(PointerMovedEvent, (_, e) =>
+        {
+            if (!single || presenter == null || e.Pointer.Captured != presenter || visualStarts.Count < 500 ||
+                !e.GetCurrentPoint(input).Properties.IsLeftButtonPressed || !string.IsNullOrEmpty(presenter.PreeditText)) return;
+            var point = e.GetPosition(presenter);
+            if (!new Rect(input.Bounds.Size).Deflate(input.Padding).Contains(e.GetPosition(input)) ||
+                !new Rect(presenter.Bounds.Size).Contains(point))
+            {
+                deferredCaret = null;
+                return;
+            }
+            deferredCaret = point;
+            var hit = presenter.TextLayout.HitTestPoint(point).CharacterHit;
+            input.SelectionEnd = hit.FirstCharacterIndex + hit.TrailingLength;
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        input.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (deferredCaret is Point point && presenter != null && e.Pointer.Captured == presenter)
+                presenter.MoveCaretToPoint(point);
+            single = false;
+            deferredCaret = null;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+    }
+
     private void Update(object? sender, EventArgs args)
     {
         presenter ??= input.GetVisualDescendants().OfType<TextPresenter>().FirstOrDefault();
@@ -259,11 +329,13 @@ internal sealed class ConfigurationLines : Grid
             starts.Clear();
             lineNumbers.Clear();
             visualStarts.Clear();
+            visualTops.Clear();
             double y = 0;
             bool start = true;
             foreach (var line in layout.TextLines)
             {
                 visualStarts.Add(line.FirstTextSourceIndex);
+                visualTops.Add(y);
                 if (start)
                 {
                     offsets.Add(y);
