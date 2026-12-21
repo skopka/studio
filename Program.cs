@@ -216,7 +216,11 @@ internal sealed partial class StudioWindow : Window
         target.Text = text;
     }
 
-    private void SetStatus(string text, bool error = false) => SetMessage(status, text, error);
+    private void SetStatus(string text, bool error = false)
+    {
+        copyDecoded.IsVisible = false;
+        SetMessage(status, text, error);
+    }
 
     private Button Action(string title, Func<Task> run, string? role = null)
     {

@@ -866,7 +866,7 @@ internal sealed partial class StudioWindow
             }
             else text = config.EditorValue(item);
             if (text != null && !pendingSystemLock && document == config && body == host)
-                await CopyText(text);
+                await CopyText(text, suggestBase64: true);
         }
         async Task Reveal()
         {

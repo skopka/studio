@@ -17,6 +17,7 @@ if (args is ["--linux-keyring"] && OperatingSystem.IsLinux()) { SecurityTests.Li
 if (args is ["--atomic-files"]) { SecurityTests.AtomicFiles(); return; }
 if (args is ["--windows-acl"]) { SecurityTests.WindowsAcl(); return; }
 if (args is ["--kdbx-reader"]) { Environment.ExitCode = ImportSafety.Worker(); return; }
+if (args is ["--base64"]) { Base64Tests.Check(); return; }
 if (args is ["--folders"]) { FolderTests.Check(); return; }
 
 foreach (var (syntax, sample, expected) in new[]
@@ -394,6 +395,7 @@ try
         finally { Ui.English = previousLanguage; }
     }
     if (OperatingSystem.IsLinux()) SecurityTests.LinuxKeyringThreads();
+    Base64Tests.Check();
     FolderTests.Check();
     SecurityTests.Check(root);
     void ExpectBusy()

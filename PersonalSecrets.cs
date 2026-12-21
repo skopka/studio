@@ -791,17 +791,28 @@ internal sealed partial class StudioWindow
             yield return new(Ui.Text("Защищённая заметка"), null, SecretField.PrivateNote);
     }
 
-    private async Task CopyField(SecretTitle title, EntryField field)
+    private async Task CopyField(SecretTitle title, EntryField field, Guid? revision = null)
     {
         if (!manager.IsOpen || pendingSystemLock) return;
-        await CopyText(field.Protected is SecretField key ? manager.ReadValue(title.Id, key) : field.Text!);
+        var value = field.Protected is SecretField key ? ReadField(title.Id, key, revision) : field.Text!;
+        await CopyText(value, suggestBase64: true);
     }
 
-    private async Task CopyText(string text)
+    private string ReadField(Guid id, SecretField key, Guid? revision) => revision is Guid version
+        ? manager.HistoricalValue(id, version, key) : manager.ReadValue(id, key);
+
+    private async Task CopyText(string text, bool suggestBase64 = false)
     {
         var clipboard = Clipboard ?? throw new InvalidOperationException(Ui.Text("Системный буфер обмена недоступен."));
         await secureClipboard.Copy(clipboard, text);
-        SetStatus(Ui.Text("Значение скопировано."));
+        if (pendingSystemLock) return;
+        if (suggestBase64 && Base64Text.LooksEncoded(text))
+        {
+            SetStatus(Ui.Text("Оригинал скопирован. Похоже на Base64."));
+            copyDecoded.Content = Ui.Text("Копировать декодированный текст");
+            copyDecoded.IsVisible = true;
+        }
+        else SetStatus(Ui.Text("Значение скопировано."));
     }
 
     private static Button CloseCardButton(Func<Task> close)
@@ -920,8 +931,6 @@ internal sealed partial class StudioWindow
 
     private void SecretDetail(StackPanel panel, SecretTitle title, EntryField field, Guid? revision)
     {
-        string Read(SecretField key) => revision is Guid version
-            ? manager.HistoricalValue(title.Id, version, key) : manager.ReadValue(title.Id, key);
         var caption = Label(field.Name, 14);
         caption.VerticalAlignment = VerticalAlignment.Center;
         var value = new TextBox { IsReadOnly = true, IsUndoEnabled = false, TextWrapping = TextWrapping.Wrap,
@@ -929,11 +938,7 @@ internal sealed partial class StudioWindow
             VerticalContentAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(value, field.Name);
         var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + field.Name);
-        copy.Click += async (_, _) => await RunAction(async () =>
-        {
-            if (!manager.IsOpen || pendingSystemLock) return;
-            await CopyText(field.Protected is SecretField key ? Read(key) : field.Text!);
-        });
+        copy.Click += async (_, _) => await RunAction(() => CopyField(title, field, revision));
         var buttons = Row();
         buttons.Spacing = 2;
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
@@ -945,7 +950,7 @@ internal sealed partial class StudioWindow
             show.Click += async (_, _) => await RunAction(() =>
             {
                 if (!manager.IsOpen || pendingSystemLock) return Task.CompletedTask;
-                value.Text = revealed ? Mask : Read(key);
+                value.Text = revealed ? Mask : ReadField(title.Id, key, revision);
                 revealed = !revealed;
                 show.Content = Glyph(revealed ? HiddenPath : EyePath);
                 var hint = Ui.Text(revealed ? "Скрыть" : "Показать") + " · " + field.Name;

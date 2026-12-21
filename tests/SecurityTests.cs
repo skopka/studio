@@ -8,6 +8,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 internal static class SecurityTests
 {
@@ -470,6 +471,45 @@ public sealed class ClipboardCheck : Avalonia.Application
         finally { XCloseDisplay(display); }
     }
 
+    private static async Task CheckBase64Copy()
+    {
+        var directory = Directory.CreateTempSubdirectory("studio-copy-");
+        try
+        {
+            using var manager = new SecretManager(Path.Combine(directory.FullName, "vault.bin"));
+            manager.Create("disposable test password");
+            manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Sample", SecretKind.Login), "SGVsbG8="), []);
+            var studio = new StudioWindow(manager, directory.FullName);
+            studio.Show();
+            try
+            {
+                async Task Press(string name)
+                {
+                    var button = studio.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible &&
+                        (Avalonia.Automation.AutomationProperties.GetName(b) == name || Equals(b.Content, name)));
+                    button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                }
+                await Press("Мои секреты");
+                studio.GetVisualDescendants().OfType<ListBox>().Single(b =>
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Записи").SelectedIndex = 0;
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                await Press("Копировать · Пароль");
+                var clipboard = studio.Clipboard!;
+                if (await clipboard.TryGetTextAsync() != "SGVsbG8=") throw new Exception("Original copy changed");
+                await Press("Копировать декодированный текст");
+                if (await clipboard.TryGetTextAsync() != "Hello") throw new Exception("Decoded copy failed");
+                await Press("Копировать · Пароль");
+                await clipboard.SetTextAsync("later");
+                await Press("Копировать декодированный текст");
+                if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Replaced unrelated clipboard data");
+                Console.WriteLine("PASS: original secret copy, optional Base64 decoding and clipboard ownership");
+            }
+            finally { studio.Close(); }
+        }
+        finally { directory.Delete(true); }
+    }
+
     public override void OnFrameworkInitializationCompleted()
     {
         Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
@@ -483,15 +523,18 @@ public sealed class ClipboardCheck : Avalonia.Application
                 var clipboard = window.Clipboard!;
                 var secure = new SecureClipboard();
                 await secure.Copy(clipboard, "sample");
-                if (await clipboard.TryGetTextAsync() != "sample") throw new Exception("Copy failed");
+                if (await clipboard.TryGetTextAsync() != "sample" || await secure.OwnedText() != "sample")
+                    throw new Exception("Copy failed");
                 secure.Clear();
                 await Task.Delay(300);
                 if (await clipboard.TryGetTextAsync() == "sample") throw new Exception("Clear failed");
                 await secure.Copy(clipboard, "sample");
                 await clipboard.SetTextAsync("later");
+                if (await secure.OwnedText() != null) throw new Exception("Stale copy available for decoding");
                 secure.Clear();
                 await Task.Delay(300);
                 if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Later clipboard lost");
+                await CheckBase64Copy();
                 await secure.Copy(clipboard, "timed");
                 await Task.Delay(TimeSpan.FromSeconds(31));
                 if (await clipboard.TryGetTextAsync() == "timed") throw new Exception("Clipboard timer failed");

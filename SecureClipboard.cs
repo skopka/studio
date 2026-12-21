@@ -12,6 +12,16 @@ internal sealed class SecureClipboard
     private WeakReference<DataTransfer>? transfer;
     private uint sequence;
     private int generation;
+    internal event Action? Changed;
+
+    internal async Task<string?> OwnedText()
+    {
+        int ticket = generation;
+        if (clipboard is not { } target || transfer == null || !transfer.TryGetTarget(out var data)) return null;
+        var current = await target.TryGetInProcessDataAsync();
+        return ticket == generation && Owns(data, current, sequence, OperatingSystem.IsWindows() ? GetClipboardSequenceNumber() : 0)
+            ? data.TryGetText() : null;
+    }
 
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] private static extern bool OpenClipboard(nint owner);
@@ -37,6 +47,7 @@ internal sealed class SecureClipboard
     internal async Task Copy(IClipboard target, string value)
     {
         int ticket = ++generation;
+        Changed?.Invoke();
         var data = Create(value, OperatingSystem.IsWindows());
         await target.SetDataAsync(data);
         if (ticket != generation)
@@ -58,6 +69,7 @@ internal sealed class SecureClipboard
     {
         timer.Stop();
         int ticket = ++generation;
+        Changed?.Invoke();
         var target = clipboard;
         clipboard = null;
         if (target == null || transfer == null || !transfer.TryGetTarget(out var data)) return;

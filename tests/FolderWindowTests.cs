@@ -49,7 +49,27 @@ internal static class FolderWindowTests
         window.ImportFilePicker = () => Task.FromResult(source);
         window.Width = 1100;
         window.RequestedThemeVariant = ThemeVariant.Light;
+        await Press("Base64");
+        var encoded = Field<TextBox>("Base64");
+        var decoded = Field<TextBox>("Декодированный текст");
+        encoded.Text = "SGVsbG8=";
+        await Idle();
+        if (decoded.Text != "Hello" || !decoded.IsReadOnly || decoded.IsUndoEnabled || encoded.IsUndoEnabled)
+            throw new Exception("Decoder output or undo history");
+        encoded.Text = "invalid!";
+        await Idle();
+        if (!string.IsNullOrEmpty(decoded.Text) || !window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Classes.Contains("error") && t.IsEffectivelyVisible && t.Text.StartsWith("Некорректная")))
+            throw new Exception("Invalid Base64 left stale output or no warning");
+        encoded.Text = "SGVsbG8=";
+        await Press("Очистить");
+        if (!string.IsNullOrEmpty(encoded.Text) || !string.IsNullOrEmpty(decoded.Text))
+            throw new Exception("Decoder clear failed");
+        encoded.Text = "SGVsbG8=";
         await Press("Конфигурация");
+        if (!string.IsNullOrEmpty(encoded.Text) || !string.IsNullOrEmpty(decoded.Text))
+            throw new Exception("Decoder persisted after navigation");
+        Console.WriteLine("PASS: Base64 tool live decoding, errors, clearing and navigation");
         await WaitFor(() => window.GetVisualDescendants().OfType<ConfigurationLines>().Any());
         var editor = Field<TextBox>("JSON");
         var lines = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();

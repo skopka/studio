@@ -75,6 +75,7 @@ internal sealed partial class StudioWindow
         SetupNav(homeNav, () => Ui.Text("Главная"), HomeIcon, GoHome);
         SetupNav(sopsNav, () => Ui.Text("Конфигурация"), JsonIcon, ConfigurationTool);
         SetupNav(agentNav, () => Ui.Text("SSH-агент"), AgentIcon, AgentTool);
+        SetupNav(base64Nav, () => "Base64", Base64Icon, Base64Tool);
         SetupNav(secretsNav, () => Ui.Text("Мои секреты"), SecretsIcon, () => EnterSection(secretsNav));
         BuildProjectPicker();
         historyBack.Width = historyBack.Height = 28;
@@ -88,7 +89,7 @@ internal sealed partial class StudioWindow
             Avalonia.Automation.AutomationProperties.SetName(historyBack, name);
         });
         foreach (var refresh in sidebarLanguage) refresh();
-        mainNavigation.Children.AddRange([homeNav, sopsNav, secretsNav, agentNav]);
+        mainNavigation.Children.AddRange([homeNav, sopsNav, secretsNav, agentNav, base64Nav]);
         editorToggle.Classes.Add("footerTool");
         editorToggle.Click += (_, _) => { showEditorMenu = !showEditorMenu; RefreshEditorMenu(); };
         editorToggle.Height = 36;
@@ -107,8 +108,8 @@ internal sealed partial class StudioWindow
         ConfigureSidebar(shell, side, rail, brand, brandName, modeButton, tools, credit);
         shell.Children.Add(rail);
         var main = new DockPanel();
-        status.Margin = new Thickness(36, 8, 24, 16);
-        DockPanel.SetDock(status, Dock.Bottom); main.Children.Add(status); main.Children.Add(work);
+        var statusBar = CopyStatusBar();
+        DockPanel.SetDock(statusBar, Dock.Bottom); main.Children.Add(statusBar); main.Children.Add(work);
         Grid.SetColumn(main, 1);
         shell.Children.Add(main);
         AttachEditorDrawer(shell, main);
@@ -159,7 +160,7 @@ internal sealed partial class StudioWindow
             credit.Content = sidebarCompact ? DateTime.Now.Year.ToString() : $"© {DateTime.Now.Year} Dev by SKOPka";
             tools.Orientation = sidebarCompact ? Orientation.Vertical : Orientation.Horizontal;
             screenLock.IsVisible = fullLock.IsVisible = !sidebarCompact || mode == SidebarMode.Compact;
-            foreach (var nav in new[] { homeNav, sopsNav, secretsNav, agentNav })
+            foreach (var nav in new[] { homeNav, sopsNav, secretsNav, agentNav, base64Nav })
             {
                 if (nav.Content is StackPanel row) row.Children[1].IsVisible = !sidebarCompact;
                 nav.HorizontalContentAlignment = sidebarCompact ? HorizontalAlignment.Center : HorizontalAlignment.Left;
@@ -364,6 +365,7 @@ internal sealed partial class StudioWindow
                     restoreNode?.Invoke(destination.Node);
                 }
                 else if (destination.Section == agentNav) await AgentTool();
+                else if (destination.Section == base64Nav) ShowBase64();
                 else if (destination.Section == projectPicker) ProjectList();
                 else await EnterSection(destination.Section);
             }
@@ -377,7 +379,7 @@ internal sealed partial class StudioWindow
         if (section != active) showEditorMenu = active == sopsNav;
         section = active;
         RefreshEditorMenu();
-        foreach (var button in new[] { homeNav, sopsNav, secretsNav, agentNav, settingsNav })
+        foreach (var button in new[] { homeNav, sopsNav, secretsNav, agentNav, base64Nav, settingsNav })
         {
             button.Background = Brushes.Transparent;
             button.FontWeight = button == active ? FontWeight.SemiBold : FontWeight.Normal;
@@ -445,6 +447,9 @@ internal sealed partial class StudioWindow
             Action(Ui.Text("Перейти к записям"), () => EnterSection(secretsNav)));
         Card(Row(Glyph(AgentIcon), Label(Ui.Text("SSH-агент"), 21)), Label(Ui.Text("Сопоставляйте ключи OpenSSH с записями Studio.")),
             Action(Ui.Text("Открыть агент"), AgentTool));
+        Card(Row(Glyph(Base64Icon), Label(Ui.Text("Декодер Base64"), 21)),
+            Label(Ui.Text("Преобразуйте Base64 и Base64URL в текст UTF-8.")),
+            Action(Ui.Text("Открыть декодер"), Base64Tool));
     }
 
     private static Grid SettingRow(string name, Control action, string? description = null) =>
@@ -598,7 +603,7 @@ internal sealed partial class StudioWindow
     }
 
     private string SectionTitle() => section == projectPicker ? Ui.Text("Проекты")
-        : section == agentNav ? Ui.Text("SSH-агент") : section == secretsNav ? Ui.Text("Мои секреты") : Ui.Text("Конфигурация");
+        : section == base64Nav ? "Base64" : section == agentNav ? Ui.Text("SSH-агент") : section == secretsNav ? Ui.Text("Мои секреты") : Ui.Text("Конфигурация");
 
     private void Container()
     {

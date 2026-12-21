@@ -175,6 +175,7 @@ internal sealed partial class StudioWindow
         if (section == settingsNav) Settings();
         else if (section == homeNav) Home();
         else if (section == agentNav) ShowAgent();
+        else if (section == base64Nav) ShowBase64();
         else if (section == sopsNav && refreshConfiguration != null)
         {
             RefreshSessionActions();

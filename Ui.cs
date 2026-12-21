@@ -37,6 +37,19 @@ internal static class Ui
 
     public static string Text(string russian) => English ? russian switch
     {
+        "Декодер Base64" => "Base64 decoder",
+        "Преобразуйте Base64 и Base64URL в текст UTF-8." => "Decode Base64 and Base64URL as UTF-8 text.",
+        "Открыть декодер" => "Open decoder",
+        "Вставьте строку Base64 или Base64URL" => "Paste a Base64 or Base64URL string",
+        "Исходная строка" => "Input",
+        "Декодированный текст" => "Decoded text",
+        "Очистить" => "Clear",
+        "Некорректная строка Base64. Проверьте символы и окончание строки." => "Invalid Base64. Check the characters and padding.",
+        "Данные декодированы, но это не текст UTF-8." => "Decoded data is not UTF-8 text.",
+        "Слишком длинная строка. Максимум 1 048 576 символов." => "Input is too long. Maximum 1,048,576 characters.",
+        "Скопируйте исходное значение ещё раз." => "Copy the original value again.",
+        "Оригинал скопирован. Похоже на Base64." => "Original copied. This looks like Base64.",
+        "Копировать декодированный текст" => "Copy decoded text",
         "Папка" => "Folder",
         "Проверьте проект и папку записи." => "Check the entry’s project and folder.",
         "Введите название папки." => "Enter a folder name.",
