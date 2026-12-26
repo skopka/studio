@@ -88,7 +88,7 @@ internal sealed partial class StudioWindow
         foreach (var icon in editorIcons.Children) icon.Classes.Remove("activeGroup");
     }
 
-    private void EditorGroup(string name, string geometry, params Control[] children)
+    private System.Action EditorGroup(string name, string geometry, params Control[] children)
     {
         var label = Label(Ui.Text(name), 13);
         label.Classes.Add("secondary");
@@ -99,22 +99,27 @@ internal sealed partial class StudioWindow
         group.Children.AddRange(children);
         editorCommands.Children.Add(group);
         var button = SecretIcon(geometry, Ui.Text(name));
+        if (name == "Поиск") ToolTip.SetTip(button, ShortcutTip(Ui.Text(name), Key.F));
         button.HorizontalAlignment = HorizontalAlignment.Center;
         button.Width = 44;
         button.Height = 38;
-        button.Click += (_, _) =>
+        void OpenGroup()
         {
-            var wasOpen = editorDrawer.IsVisible && group.IsVisible;
             CloseEditorDrawer();
-            if (wasOpen) return;
             foreach (var other in editorCommands.Children) other.IsVisible = other == group;
             button.Classes.Add("activeGroup");
             drawerScroll.Offset = default;
             var top = button.TranslatePoint(default, this)?.Y ?? 44;
             editorDrawer.Margin = new Thickness(6, Math.Clamp(top - 12, 44, Math.Max(44, Bounds.Height - 330)), 0, 8);
             editorDrawer.IsVisible = true;
+        }
+        button.Click += (_, _) =>
+        {
+            if (editorDrawer.IsVisible && group.IsVisible) CloseEditorDrawer();
+            else OpenGroup();
         };
         editorIcons.Children.Add(button);
+        return OpenGroup;
     }
 
     private const int TabLimit = 10, UndoLimit = 5;
@@ -429,7 +434,7 @@ internal sealed partial class StudioWindow
                 ToolTip.SetTip(select, tip);
                 AutomationProperties.SetName(select, title);
                 var hint = Ui.Text("Закрыть вкладку") + " · " + title;
-                ToolTip.SetTip(close, hint);
+                ToolTip.SetTip(close, hint + Environment.NewLine + ShortcutTip(Ui.Text("Вернуть закрытую вкладку"), Key.T, true));
                 AutomationProperties.SetName(close, hint);
             }
             Caption();

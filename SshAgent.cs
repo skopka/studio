@@ -278,6 +278,7 @@ internal sealed partial class StudioWindow
         };
         var search = new TextBox { Watermark = Ui.Text("Поиск по ключам агента") };
         AutomationProperties.SetName(search, search.Watermark);
+        ToolTip.SetTip(search, ShortcutTip(search.Watermark, Avalonia.Input.Key.F));
         var empty = Label(Ui.Text("Ключи не найдены"), 14);
         empty.IsVisible = false;
         search.TextChanged += (_, _) =>
@@ -299,7 +300,14 @@ internal sealed partial class StudioWindow
         var table = CardContent(search, empty, list);
         table.Padding = new Thickness(8);
         table.VerticalAlignment = VerticalAlignment.Top;
-        body.Children.Add(CardLayout(table, card, 490));
+        var layout = CardLayout(table, card, 490);
+        BindShortcut(layout, Avalonia.Input.Key.F, () =>
+        {
+            if (!table.IsVisible) list.SelectedIndex = -1;
+            FocusSearch(search);
+            return Task.CompletedTask;
+        });
+        body.Children.Add(layout);
     }
 
     private async Task AddToAgent(SecretTitle title)

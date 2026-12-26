@@ -91,7 +91,19 @@ internal sealed partial class SecretManager(string path) : IDisposable
     public string ReadValue(Guid id, SecretField field = SecretField.Value) => Session.Value(id, field);
     public bool HasValue(Guid id, SecretField field) => Session.HasValue(id, field);
     public Dictionary<Guid, string[]> TagIndex => Session.TagIndex;
-    public Guid[] Favorites => Session.Favorites;
+    public (HashSet<Guid> Favorites, Dictionary<Guid, CopyFields> Fields) ListMetadata => Session.ListMetadata;
+    public Guid[] Favorites => [.. ListMetadata.Favorites];
+    public bool ToggleFavorite(Guid id)
+    {
+        var library = Session.Library;
+        var entry = library.Secrets.Single(e => e.Title.Id == id);
+        var now = DateTimeOffset.UtcNow;
+        var details = entry.Details with { Favorite = !entry.Details.Favorite, Updated = now };
+        var updated = SecretRevision.Track(entry, entry with { Details = details }, now);
+        Session.Save(library with { Secrets = library.Secrets.Select(e => e.Title.Id == id ? updated : e).ToArray() });
+        return details.Favorite;
+    }
+
     public SecretDetails Details(Guid id) => Session.Details(id);
     public SecretLink[] EntryLinks => Session.Links;
     public Guid[] Related(Guid id) => Session.Links.Where(link => link.Includes(id)).Select(link => link.Other(id)).ToArray();

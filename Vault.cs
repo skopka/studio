@@ -37,6 +37,7 @@ internal sealed record PinVerifier(byte[] Salt, byte[] Hash)
 
 internal enum SecretKind { Token, Login, Ssh, Age, Note }
 internal enum SecretField { Value, Passphrase, PrivateNote }
+internal readonly record struct CopyFields(bool HasValue, bool HasLogin, bool HasService);
 
 internal sealed record SecretLink(Guid First, Guid Second)
 {
@@ -194,8 +195,22 @@ internal sealed partial class Vault : IDisposable
     public Dictionary<Guid, string[]> TagIndex => Read(root => Secrets(root).ToDictionary(
         entry => entry.GetProperty("Title").GetProperty("Id").GetGuid(),
         entry => SecretTags.Parse(entry.GetProperty("Details").TryGetProperty("Tags", out var tags) ? tags.GetString() : null)));
-    public Guid[] Favorites => Read(root => Secrets(root).Where(e => e.GetProperty("Details").GetProperty("Favorite").GetBoolean())
-        .Select(e => e.GetProperty("Title").GetProperty("Id").GetGuid()).ToArray());
+    // The list needs field presence for its shortcuts, never the values themselves.
+    public (HashSet<Guid> Favorites, Dictionary<Guid, CopyFields> Fields) ListMetadata => Read(root =>
+    {
+        var favorites = new HashSet<Guid>();
+        var fields = new Dictionary<Guid, CopyFields>();
+        foreach (var entry in Secrets(root))
+        {
+            var id = entry.GetProperty("Title").GetProperty("Id").GetGuid();
+            var details = entry.GetProperty("Details");
+            if (details.GetProperty("Favorite").GetBoolean()) favorites.Add(id);
+            bool Filled(string name) => details.TryGetProperty(name, out var value) &&
+                value.ValueKind == JsonValueKind.String && !value.ValueEquals("");
+            fields[id] = new CopyFields(!entry.GetProperty("Value").ValueEquals(""), Filled("Login"), Filled("Service"));
+        }
+        return (favorites, fields);
+    });
     public SecretTitle[] Titles
     {
         get

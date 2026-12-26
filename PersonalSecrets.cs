@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 
@@ -187,6 +189,7 @@ internal sealed partial class StudioWindow
         public FolderIndex Folders { get; }
         public SecretLink[] Links { get; }
         public HashSet<Guid> Favorites { get; }
+        public Dictionary<Guid, CopyFields> Fields { get; }
         public Dictionary<Guid, string[]> Tags { get; }
         public ILookup<Guid, StudioProject> Memberships { get; }
         public StudioProject Unassigned { get; }
@@ -198,7 +201,7 @@ internal sealed partial class StudioWindow
             Titles = manager.AllTitles;
             Folders = new FolderIndex(manager.Folders);
             Links = manager.EntryLinks;
-            Favorites = manager.Favorites.ToHashSet();
+            (Favorites, Fields) = manager.ListMetadata;
             Tags = manager.TagIndex;
             var projects = manager.Projects;
             Memberships = Library.ByEntry(projects);
@@ -221,6 +224,7 @@ internal sealed partial class StudioWindow
         var starred = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Center };
         var search = new TextBox { Watermark = Ui.Text("Поиск по названию, папке, проекту или тегу") };
         AutomationProperties.SetName(search, Ui.Text("Поиск записей"));
+        ToolTip.SetTip(search, ShortcutTip(Ui.Text("Поиск записей"), Key.F));
         var list = new ListBox { MaxHeight = 210 };
         list.Classes.Add("records");
         AutomationProperties.SetName(list, Ui.Text("Записи"));
@@ -232,7 +236,8 @@ internal sealed partial class StudioWindow
         var right = new ScrollViewer { Content = CardContent(details), VerticalAlignment = VerticalAlignment.Top };
         var panes = new Grid { ColumnDefinitions = new ColumnDefinitions("*,0") };
         SecretTitle? opened = null;
-        bool editing = false, syncing = false;
+        SecretKind? editingKind = null;
+        bool syncing = false;
         var left = new StackPanel { Spacing = 12 };
         var import = SecretIcon("M11 2H13V12L17 8L18.5 9.5L12 16L5.5 9.5L7 8L11 12Z M3 14H5V20H19V14H21V22H3Z", Ui.Text("Импорт"));
         var export = SecretIcon(ExportIcon, Ui.Text("Экспорт"));
@@ -334,7 +339,6 @@ internal sealed partial class StudioWindow
         left.Children.Add(table);
         panes.Children.Add(left);
         panes.Children.Add(right);
-        body.Children.Add(panes);
         Guid? TreeProject() => secretTreeView ? (tree.SelectedItem as TreeViewItem)?.Tag switch
         {
             SecretFolder f => f.ProjectId,
@@ -353,7 +357,19 @@ internal sealed partial class StudioWindow
         import.Click += async (_, _) => await RunNavigation(() => StartTransfer(ImportDialog));
         export.Click += async (_, _) => await RunAction(() => StartTransfer(ExportDialog));
         add.Flyout = NewSecretMenu((kind, key) => Edit(null, null, kind, key));
-        password.Click += async (_, _) => await RunAction(async () =>
+        ToolTip.SetTip(add, ShortcutTip(Ui.Text("Добавить запись"), Key.N));
+        ToolTip.SetTip(password, ShortcutTip(Ui.Text("Генератор паролей"), Key.G));
+        BindShortcut(panes, Key.N, () =>
+        {
+            if (manager.IsOpen && !add.Flyout.IsOpen) add.Flyout.ShowAt(add);
+            return Task.CompletedTask;
+        });
+        BindShortcut(panes, Key.F, async () =>
+        {
+            if (!left.IsVisible) await CloseCard();
+            if (left.IsVisible) FocusSearch(search);
+        });
+        Task OpenGenerator() => RunAction(async () =>
         {
             var generated = await GeneratePassword(standalone: true);
             SetStatus("");
@@ -361,11 +377,12 @@ internal sealed partial class StudioWindow
             if (hasChanges?.Invoke() == true && !await ConfirmDiscard()) return;
             Edit(null, null, SecretKind.Login, null, generated);
         });
+        password.Click += async (_, _) => await OpenGenerator();
         void Layout()
         {
             double width = panes.Bounds.Width;
             bool wide = width >= 1060;
-            bool showing = editing || opened != null;
+            bool showing = editingKind != null || opened != null;
             left.IsVisible = wide || !showing;
             right.IsVisible = showing;
             double cardWidth = Math.Min(width, 560);
@@ -382,8 +399,83 @@ internal sealed partial class StudioWindow
         }
         void Resize(object? sender, SizeChangedEventArgs args) => Layout();
         panes.SizeChanged += Resize;
-        panes.AttachedToVisualTree += (_, _) => work.SizeChanged += Resize;
-        panes.DetachedFromVisualTree += (_, _) => work.SizeChanged -= Resize;
+        // Auto-repeat must not write multiple revisions or affect the next row in a filtered list.
+        bool favoriteHeld = false;
+        void ReleaseFavorite(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.D) favoriteHeld = false;
+        }
+        void ResetFavorite(object? sender, EventArgs e) => favoriteHeld = false;
+        async void EntryShortcut(object? sender, KeyEventArgs e)
+        {
+            if (!ShortcutsAvailable || !manager.IsOpen || !panes.IsEffectivelyVisible) return;
+            bool copyLogin = e.Key == Key.C && e.KeyModifiers == (PrimaryModifier | KeyModifiers.Shift);
+            if (!copyLogin && e.KeyModifiers != PrimaryModifier) return;
+            if (e.Key == Key.G && editingKind != SecretKind.Login)
+            {
+                e.Handled = true;
+                await OpenGenerator();
+                return;
+            }
+            if (e.Key == Key.D)
+            {
+                if (favoriteHeld) { e.Handled = true; return; }
+                favoriteHeld = true;
+            }
+            if (returnToCard != null || e.Key is not (Key.C or Key.U or Key.E or Key.D)) return;
+            var hovered = list.IsEffectivelyVisible && list.IsPointerOver
+                ? list.Items.OfType<ListBoxItem>().FirstOrDefault(row => row.IsPointerOver)?.Tag as SecretTitle
+                : null;
+            if (e.Key == Key.C && e.Source is TextBox box && (box.SelectionStart != box.SelectionEnd ||
+                !box.IsReadOnly && (box != search || hovered == null))) return;
+            if ((hovered ?? opened) is not { } item) return;
+            if (e.Key == Key.E)
+            {
+                e.Handled = true;
+                await RunAction(() => { Edit(item, null, item.Kind, null); return Task.CompletedTask; });
+                return;
+            }
+            if (e.Key == Key.D)
+            {
+                e.Handled = true;
+                await RunAction(() =>
+                {
+                    bool favorite = manager.ToggleFavorite(item.Id);
+                    if (favorite) data.Favorites.Add(item.Id);
+                    else data.Favorites.Remove(item.Id);
+                    Filter(page, saved: opened?.Id == item.Id ? item : null);
+                    SetStatus(Ui.Text(favorite ? "Добавлено в избранное." : "Удалено из избранного."));
+                    return Task.CompletedTask;
+                });
+                return;
+            }
+            if (item.Kind is not (SecretKind.Login or SecretKind.Token) || copyLogin && item.Kind != SecretKind.Login) return;
+
+            e.Handled = true;
+            await RunAction(async () =>
+            {
+                var (value, missing) = e.Key == Key.U ? (manager.Details(item.Id).Service, "У записи нет URL.") :
+                    copyLogin ? (manager.Details(item.Id).Login, "У записи нет логина.") :
+                    (manager.ReadValue(item.Id), "У записи нет пароля.");
+                if (value.Length == 0) SetStatus(Ui.Text(missing));
+                else await CopyText(value, suggestBase64: true);
+            });
+        }
+        panes.AttachedToVisualTree += (_, _) =>
+        {
+            work.SizeChanged += Resize;
+            AddHandler(KeyDownEvent, EntryShortcut, RoutingStrategies.Tunnel);
+            AddHandler(KeyUpEvent, ReleaseFavorite, RoutingStrategies.Tunnel, true);
+            Deactivated += ResetFavorite;
+        };
+        panes.DetachedFromVisualTree += (_, _) =>
+        {
+            work.SizeChanged -= Resize;
+            RemoveHandler(KeyDownEvent, EntryShortcut);
+            RemoveHandler(KeyUpEvent, ReleaseFavorite);
+            Deactivated -= ResetFavorite;
+        };
+        body.Children.Add(panes);
         void SyncSelection()
         {
             syncing = true;
@@ -399,10 +491,10 @@ internal sealed partial class StudioWindow
             }
             finally { syncing = false; }
         }
-        void ResetCard(SecretTitle? item, bool edit)
+        void ResetCard(SecretTitle? item, SecretKind? edit)
         {
             hasChanges = null;
-            editing = edit;
+            editingKind = edit;
             opened = item;
             SyncSelection();
             right.Offset = default;
@@ -415,7 +507,7 @@ internal sealed partial class StudioWindow
         {
             returnToCard = null;
             RememberPage(item?.Id);
-            ResetCard(item, false);
+            ResetCard(item, null);
             if (item != null && manager.IsOpen)
                 ShowSecret(details, item, Display, current => Edit(current, null, current.Kind, null),
                     (kind, key, child) => Edit(null, item, kind, key, newAsChild: child), CloseCard, moved: Saved);
@@ -427,7 +519,7 @@ internal sealed partial class StudioWindow
             returnToCard = () => Display(current ?? parent);
             var initial = current == null ? selectedFolder?.Id : null;
             var project = TreeProject() is Guid id ? (id == Guid.Empty ? "" : data.Projects[id].Name) : manager.NewEntryProject;
-            ResetCard(null, true);
+            ResetCard(null, kind);
             EditSecret(details, current?.Project ?? project, current, parent,
                 kind, key, () => Display(current ?? parent), generated, CloseCard, Saved,
                 newAsChild: newAsChild, initialFolder: initial);
@@ -445,7 +537,7 @@ internal sealed partial class StudioWindow
             if (!manager.IsOpen || !tree.IsEffectivelyVisible) return Task.CompletedTask;
             manager.MoveToFolder(entry.Id, projectId, folderId);
             data = new SecretListData(manager);
-            if (editing) Display(null);
+            if (editingKind != null) Display(null);
             Filter(page, saved: opened?.Id == entry.Id ? entry : null, moved: (entry.Id, projectId));
             SetStatus(Ui.Text("Запись сохранена."));
             return Task.CompletedTask;
@@ -505,7 +597,15 @@ internal sealed partial class StudioWindow
                     StudioProject[] shown = chosenProjects.Count == 1 || owner.Id == Guid.Empty
                         ? [owner]
                         : [owner, .. data.Memberships[t.Id].Where(p => p.Id != owner.Id)];
-                    var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + t.Name);
+                    var copyLabel = Ui.Text("Копировать") + " · " + t.Name;
+                    var copy = SecretIcon(CopyPath, copyLabel);
+                    if (t.Kind is SecretKind.Login or SecretKind.Token)
+                    {
+                        var tip = RowCopyTip(copyLabel, t.Kind, data.Fields[t.Id]);
+                        ToolTip.SetTip(copy, tip);
+                        ToolTip.AddToolTipOpeningHandler(copy, (_, _) =>
+                            ToolTip.SetTip(copy, returnToCard == null ? tip : copyLabel));
+                    }
                     var menu = new MenuFlyout();
                     copy.ContextFlyout = menu;
                     copy.Click += (_, e) =>
@@ -516,6 +616,8 @@ internal sealed partial class StudioWindow
                         foreach (var field in EntryFields(t).Where(f => f.Text != null || f.Protected.HasValue))
                         {
                             var option = new MenuItem { Header = field.Name };
+                            if (field.Shortcut != null && returnToCard == null)
+                                ToolTip.SetTip(option, ShortcutTip(field.Name, field.Shortcut));
                             option.Click += async (_, _) => await RunAction(() => CopyField(t, field));
                             menu.Items.Add(option);
                         }
@@ -767,7 +869,16 @@ internal sealed partial class StudioWindow
         return button;
     }
 
-    private sealed record EntryField(string Name, string? Text, SecretField? Protected = null);
+    private static string RowCopyTip(string label, SecretKind kind, CopyFields fields)
+    {
+        var hints = new List<string> { label };
+        if (fields.HasValue) hints.Add(ShortcutTip(ValueName(kind), Key.C));
+        if (kind == SecretKind.Login && fields.HasLogin) hints.Add(ShortcutTip(Ui.Text("Логин"), Key.C, true));
+        if (fields.HasService) hints.Add(ShortcutTip(Ui.Text("Сервис / URL"), Key.U));
+        return string.Join(Environment.NewLine, hints);
+    }
+
+    private sealed record EntryField(string Name, string? Text, SecretField? Protected = null, string? Shortcut = null);
 
     private IEnumerable<EntryField> EntryFields(SecretTitle title) =>
         EntryFields(title, manager.Details(title.Id), title.Kind != SecretKind.Login || manager.HasValue(title.Id, SecretField.Value),
@@ -775,14 +886,17 @@ internal sealed partial class StudioWindow
 
     private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool hasValue, bool phrase, bool note)
     {
-        if (info.Login.Length > 0) yield return new(Ui.Text("Логин"), info.Login);
+        bool credential = title.Kind is SecretKind.Login or SecretKind.Token;
+        if (info.Login.Length > 0) yield return new(Ui.Text("Логин"), info.Login,
+            Shortcut: title.Kind == SecretKind.Login ? ShortcutName(Key.C, true) : null);
         if (info.Algorithm.Length > 0) yield return new(Ui.Text("Алгоритм"), info.Algorithm);
         if (info.PublicKey.Length > 0) yield return new(Ui.Text("Публичный ключ"), info.PublicKey);
         else if (title.Kind is SecretKind.Ssh or SecretKind.Age) yield return new(Ui.Text("Публичный ключ"), null);
-        if (hasValue) yield return new(ValueName(title.Kind), null, SecretField.Value);
+        if (hasValue) yield return new(ValueName(title.Kind), null, SecretField.Value, credential ? ShortcutName(Key.C) : null);
         if (phrase)
             yield return new(Ui.Text("Парольная фраза"), null, SecretField.Passphrase);
-        if (info.Service.Length > 0) yield return new(Ui.Text("Сервис / URL"), info.Service);
+        if (info.Service.Length > 0) yield return new(Ui.Text("Сервис / URL"), info.Service,
+            Shortcut: credential ? ShortcutName(Key.U) : null);
         if (info.Purpose.Length > 0) yield return new(Ui.Text("Назначение"), info.Purpose);
         if (info.Scopes.Length > 0) yield return new(Ui.Text("Права доступа"), info.Scopes);
         if (info.Expires != null) yield return new(Ui.Text("Действует до"), info.Expires.Value.ToString("yyyy-MM-dd"));
@@ -815,11 +929,13 @@ internal sealed partial class StudioWindow
         else SetStatus(Ui.Text("Значение скопировано."));
     }
 
-    private static Button CloseCardButton(Func<Task> close)
+    private Button CloseCardButton(Func<Task> close)
     {
         var button = SecretIcon("M4 5.5L5.5 4L12 10.5L18.5 4L20 5.5L13.5 12L20 18.5L18.5 20L12 13.5L5.5 20L4 18.5L10.5 12Z",
             Ui.Text("Закрыть карточку"));
         button.Click += async (_, _) => await close();
+        ToolTip.SetTip(button, ShortcutTip(Ui.Text("Закрыть карточку"), "Esc"));
+        BindShortcut(button, Key.Escape, close, KeyModifiers.None);
         return button;
     }
 
@@ -834,6 +950,7 @@ internal sealed partial class StudioWindow
         if (!fromAgent)
         {
             var editButton = SecretIcon(EditPath, Ui.Text("Изменить"));
+            ToolTip.SetTip(editButton, ShortcutTip(Ui.Text("Изменить"), Key.E));
             editButton.Click += async (_, _) => await RunAction(() => { edit(title); return Task.CompletedTask; });
             var delete = DeleteButton(title);
             AutomationProperties.SetName(delete, Ui.Text("Удалить запись"));
@@ -938,6 +1055,8 @@ internal sealed partial class StudioWindow
             VerticalContentAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(value, field.Name);
         var copy = SecretIcon(CopyPath, Ui.Text("Копировать") + " · " + field.Name);
+        if (revision == null && field.Shortcut != null)
+            ToolTip.SetTip(copy, ShortcutTip(AutomationProperties.GetName(copy), field.Shortcut));
         copy.Click += async (_, _) => await RunAction(() => CopyField(title, field, revision));
         var buttons = Row();
         buttons.Spacing = 2;

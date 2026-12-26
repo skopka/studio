@@ -4,6 +4,7 @@ using System.Security.AccessControl;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -478,7 +479,9 @@ public sealed class ClipboardCheck : Avalonia.Application
         {
             using var manager = new SecretManager(Path.Combine(directory.FullName, "vault.bin"));
             manager.Create("disposable test password");
-            manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Sample", SecretKind.Login), "SGVsbG8="), []);
+            manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "", "Sample", SecretKind.Login), "SGVsbG8=")
+                { Details = new() { Login = "sample-user", Service = "https://example.test/" } }, []);
+            manager.AddSecret("", "API", "sample-api-key");
             var studio = new StudioWindow(manager, directory.FullName);
             studio.Show();
             try
@@ -491,19 +494,74 @@ public sealed class ClipboardCheck : Avalonia.Application
                     await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 }
                 await Press("Мои секреты");
-                studio.GetVisualDescendants().OfType<ListBox>().Single(b =>
-                    Avalonia.Automation.AutomationProperties.GetName(b) == "Записи").SelectedIndex = 0;
+                var records = studio.GetVisualDescendants().OfType<ListBox>().Single(b =>
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Записи");
+                ListBoxItem Row(SecretKind kind) => records.Items.OfType<ListBoxItem>()
+                    .Single(row => row.Tag is SecretTitle title && title.Kind == kind);
+                var copyEntry = studio.GetVisualDescendants().OfType<Button>().Single(b =>
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Копировать · Sample");
+                if (ToolTip.GetTip(copyEntry) is not string copyTip ||
+                    !new[] { "Ctrl+C", "Ctrl+Shift+C", "Ctrl+U" }.All(copyTip.Contains) ||
+                    new[] { "sample-user", "SGVsbG8=", "https://example.test/" }.Any(copyTip.Contains))
+                    throw new Exception("Copy tooltip should contain the shortcuts without field values");
+                records.SelectedItem = Row(SecretKind.Login);
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-                await Press("Копировать · Пароль");
                 var clipboard = studio.Clipboard!;
-                if (await clipboard.TryGetTextAsync() != "SGVsbG8=") throw new Exception("Original copy changed");
+                async Task Shortcut(Control source, Key key, KeyModifiers modifiers = KeyModifiers.Control)
+                {
+                    source.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent,
+                        Key = key, KeyModifiers = modifiers });
+                    source.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent,
+                        Key = key, KeyModifiers = modifiers });
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                }
+                await Shortcut(studio, Key.U);
+                if (await clipboard.TryGetTextAsync() != "https://example.test/") throw new Exception("Ctrl+U did not copy the URL");
+                await Shortcut(studio, Key.C, KeyModifiers.Control | KeyModifiers.Shift);
+                if (await clipboard.TryGetTextAsync() != "sample-user") throw new Exception("Ctrl+Shift+C did not copy the login");
+                await Shortcut(studio, Key.C);
+                if (await clipboard.TryGetTextAsync() != "SGVsbG8=") throw new Exception("Ctrl+C did not copy the password");
                 await Press("Копировать декодированный текст");
                 if (await clipboard.TryGetTextAsync() != "Hello") throw new Exception("Decoded copy failed");
+                var name = studio.GetVisualDescendants().OfType<TextBox>().Single(b =>
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Название");
+                name.SelectAll();
+                await Shortcut(name, Key.C);
+                if (await clipboard.TryGetTextAsync() != "Sample") throw new Exception("Ctrl+C ignored selected text");
                 await Press("Копировать · Пароль");
                 await clipboard.SetTextAsync("later");
                 await Press("Копировать декодированный текст");
                 if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Replaced unrelated clipboard data");
-                Console.WriteLine("PASS: original secret copy, optional Base64 decoding and clipboard ownership");
+                await Shortcut(studio, Key.Escape, KeyModifiers.None);
+                if (records.SelectedItem != null) throw new Exception("Escape did not close the entry");
+                await Shortcut(studio, Key.C);
+                if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Ctrl+C copied a closed card");
+                records.SelectedItem = Row(SecretKind.Token);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                await Shortcut(studio, Key.U);
+                if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Ctrl+U replaced the clipboard without a URL");
+                await Shortcut(studio, Key.C, KeyModifiers.Control | KeyModifiers.Shift);
+                if (await clipboard.TryGetTextAsync() != "later") throw new Exception("Ctrl+Shift+C copied a token");
+                await Shortcut(studio, Key.C);
+                if (await clipboard.TryGetTextAsync() != "sample-api-key") throw new Exception("Ctrl+C did not copy the API key");
+                var token = (SecretTitle)Row(SecretKind.Token).Tag;
+                await Shortcut(studio, Key.D);
+                if (!manager.Favorites.Contains(token.Id)) throw new Exception("Ctrl+D did not add the token to favorites");
+                await Shortcut(studio, Key.E);
+                var editor = studio.GetVisualDescendants().OfType<TextBox>().Single(b =>
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Название записи");
+                editor.Text = "Updated token";
+                await Shortcut(editor, Key.D);
+                if (!manager.Favorites.Contains(token.Id)) throw new Exception("Editor changed favorites before saving");
+                await Shortcut(editor, Key.S);
+                if (manager.Favorites.Contains(token.Id) || manager.ReadValue(token.Id) != "sample-api-key" ||
+                    manager.AllTitles.Single(t => t.Id == token.Id).Name != "Updated token")
+                    throw new Exception("Ctrl+S did not save the edited token");
+                await Shortcut(studio, Key.F);
+                if (!studio.GetVisualDescendants().OfType<TextBox>().Any(b => b.IsFocused &&
+                    Avalonia.Automation.AutomationProperties.GetName(b) == "Поиск записей"))
+                    throw new Exception("Ctrl+F did not focus entry search");
+                Console.WriteLine("PASS: secret shortcuts, optional Base64 decoding and clipboard ownership");
             }
             finally { studio.Close(); }
         }

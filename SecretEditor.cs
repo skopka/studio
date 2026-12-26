@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Layout;
 using System.Globalization;
@@ -64,6 +65,7 @@ internal sealed partial class StudioWindow
         AutomationProperties.SetName(preview, Ui.Text("Пароль"));
         var error = ErrorLabel(Ui.Text("Выберите хотя бы одну группу символов."), 14);
         var apply = new Button { Content = Ui.Text(standalone ? "Создать новую запись" : "Применить"), IsDefault = true };
+        ToolTip.SetTip(apply, ShortcutTip(apply.Content, "Enter"));
         apply.Classes.Add("accent");
         var again = SecretIcon(GeneratePath, Ui.Text("Сгенерировать ещё"));
         var copy = SecretIcon(CopyPath, Ui.Text("Копировать"));
@@ -83,6 +85,7 @@ internal sealed partial class StudioWindow
             notice.IsVisible = true;
         };
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
+        ToolTip.SetTip(cancel, ShortcutTip(cancel.Content, "Esc"));
         void Refresh()
         {
             error.IsVisible = !(lower.IsChecked == true || upper.IsChecked == true || digits.IsChecked == true || symbols.IsChecked == true);
@@ -158,6 +161,12 @@ internal sealed partial class StudioWindow
         UpdateFolders();
         var name = new TextBox { Text = current?.Name ?? key?.FileName, Watermark = Ui.Text("Название записи") };
         var favorite = new CheckBox { Content = Ui.Text("Избранное"), VerticalAlignment = VerticalAlignment.Bottom, IsChecked = info.Favorite };
+        ToolTip.SetTip(favorite, ShortcutTip(Ui.Text("Добавить в избранное или убрать из него"), Key.D));
+        BindShortcut(favorite, Key.D, () =>
+        {
+            favorite.IsChecked = favorite.IsChecked != true;
+            return Task.CompletedTask;
+        });
         var login = new TextBox { Text = info.Login };
         var service = new TextBox { Text = info.Service };
         var purpose = new TextBox { Text = info.Purpose };
@@ -239,7 +248,8 @@ internal sealed partial class StudioWindow
         specific.Children.Add(tokenRow);
         inlineGenerate.IsVisible = type is SecretKind.Login or SecretKind.Token;
         var hint = Ui.Text(type == SecretKind.Login ? "Генератор паролей" : "Сгенерировать");
-        ToolTip.SetTip(inlineGenerate, hint);
+        if (type == SecretKind.Login) BindShortcut(inlineGenerate, Key.G, () => RunAction(Generate));
+        ToolTip.SetTip(inlineGenerate, type == SecretKind.Login ? ShortcutTip(hint, Key.G) : hint);
         AutomationProperties.SetName(inlineGenerate, hint);
         loginRow.IsVisible = type == SecretKind.Login;
         serviceRow.IsVisible = type is SecretKind.Token or SecretKind.Login;
@@ -340,10 +350,14 @@ internal sealed partial class StudioWindow
             Guid[] links = current != null ? manager.Related(current.Id) : parent == null ? [] : [parent.Id];
             return manager.SaveEntry(entry, links, newAsChild, locations: selectedProjects.ToDictionary(id => id, Folder));
         }
+        Task SaveRecord() { Save(); return Task.CompletedTask; }
+        var save = Action(Ui.Text(parent == null ? "Сохранить запись" : "Сохранить и связать"), SaveRecord, "accent");
+        ToolTip.SetTip(save, ShortcutTip(save.Content, Key.S));
+        BindShortcut(save, Key.S, () => RunAction(SaveRecord));
         Control[] form = [Pair(Labeled(Ui.Text("Название записи"), name), favorite, "*,Auto"), specific, Labeled(Ui.Text("Проекты"), project), folderRow,
             Labeled(Ui.Text("Действует до"), expires), tags,
             Labeled(Ui.Text("Заметка"), note), Labeled(Ui.Text("Защищённая заметка"), privateNote), clearNote,
-            Row(LocalAction(Ui.Text(parent == null ? "Сохранить запись" : "Сохранить и связать"), Save, "accent"),
+            Row(save,
                 Action(Ui.Text("Отмена"), async () =>
                 {
                     if (hasChanges?.Invoke() == true && !await ConfirmDiscard()) return;

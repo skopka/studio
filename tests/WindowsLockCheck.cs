@@ -264,6 +264,20 @@ public sealed class WindowsLockCheck : Application
                     Avalonia.Automation.AutomationProperties.GetName(b) == name);
                 void Navigate(string name) => Nav(name).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 async Task Idle() => await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                var help = FooterTool("Справка");
+                if (help.TranslatePoint(default, window)!.Value.X <= settings.TranslatePoint(default, window)!.Value.X)
+                    throw new Exception("Help should follow Settings");
+                Navigate("Справка"); await Idle();
+                var shortcuts = Active().GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToHashSet();
+                if (Active().Title != "Справка" || !new[] { "Ctrl+C", "Ctrl+Shift+C", "Ctrl+F", "Ctrl+N", "Ctrl+E",
+                    "Ctrl+S", "Ctrl+G", "Ctrl+U", "Ctrl+L", "Ctrl+Shift+L", "Esc", "Ctrl+D" }.All(shortcuts.Contains))
+                    throw new Exception("Missing shortcuts in help");
+                Click("Закрыть"); await Idle();
+                window.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F1 });
+                await Idle();
+                if (Active().Title != "Справка") throw new Exception("F1 did not open help");
+                Click("Закрыть"); await Idle();
+                if (Active() != window || !settings.IsEffectivelyEnabled) throw new Exception("Help did not return to Settings");
                 using var releases = new HttpClient(new ReleaseStub(200, "v99.10.0"));
                 using var failedCheck = new HttpClient(new ReleaseStub(500, ""));
                 window.UpdateClient = failedCheck;
@@ -368,7 +382,7 @@ public sealed class WindowsLockCheck : Application
                 await Idle();
                 if (source.SelectionStart != firstMatch || !searchBox.IsFocused) throw new Exception("Previous match");
                 magnifier.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); await Idle();
-                if (searchBox.Text != "" || !Equals(ToolTip.GetTip(magnifier), "Поиск")) throw new Exception("Clear search");
+                if (searchBox.Text != "" || !Equals(ToolTip.GetTip(magnifier), "Поиск (Ctrl+F)")) throw new Exception("Clear search");
                 var originalSample = source.Text;
                 source.Text = "[\r\n" + string.Concat(Enumerable.Repeat("  1,\r\n", 100)) + "  \"target\"\r\n]";
                 await Task.Delay(350);

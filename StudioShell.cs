@@ -57,10 +57,12 @@ internal sealed partial class StudioWindow
         var brand = Row(logo, brandName, historyBack);
         DockPanel.SetDock(brand, Dock.Top); side.Children.Add(brand);
         SetupTool(settingsNav, () => Ui.Text("Настройки"), "M10,2 H14 L14.7,4.6 L16.4,5.4 L18.8,4.2 L21.6,7 L20.3,9.4 L21,11 L23,11.6 V15 L20.6,15.7 L19.7,17.2 L20.8,19.5 L18,22 L15.6,20.7 L14,21.3 L13.4,23 H10 L9.3,20.7 L7.7,20 L5.3,21 L2.7,18.3 L4,15.9 L3.3,14 L1,13.4 V10 L3.6,9.3 L4.3,7.6 L3.3,5.3 L6,2.7 L8.3,4 L9.6,3.6 Z M12,7.5 A5,5 0 1 0 12,17.5 A5,5 0 1 0 12,7.5 Z", Settings);
-        SetupTool(screenLock, () => Ui.Text("Заблокировать секреты"), LockIcon, () => LockStudio(false));
-        SetupTool(fullLock, () => Ui.Text("Полностью заблокировать"), "M12,1 L21,5 V11 Q21,18 12,23 Q3,18 3,11 V5 Z M12,7 A2.5,2.5 0 0 0 11,11.8 L10,16 H14 L13,11.8 A2.5,2.5 0 0 0 12,7 Z", () => LockStudio(true));
-        sidebarLanguage.Add(() => ToolTip.SetTip(screenLock, Ui.Text("Закрыть доступ к секретам")));
-        sidebarLanguage.Add(() => ToolTip.SetTip(fullLock, Ui.Text("Закрыть контейнер · вход по мастер-паролю")));
+        var quick = SetupTool(screenLock, () => Ui.Text("Заблокировать секреты"), LockIcon, () => LockStudio(false));
+        var full = SetupTool(fullLock, () => Ui.Text("Полностью заблокировать"), "M12,1 L21,5 V11 Q21,18 12,23 Q3,18 3,11 V5 Z M12,7 A2.5,2.5 0 0 0 11,11.8 L10,16 H14 L13,11.8 A2.5,2.5 0 0 0 12,7 Z", () => LockStudio(true));
+        BindShortcut(shell, Key.L, quick);
+        BindShortcut(shell, Key.L, full, PrimaryModifier | KeyModifiers.Shift);
+        sidebarLanguage.Add(() => ToolTip.SetTip(screenLock, ShortcutTip(Ui.Text("Закрыть доступ к секретам"), Key.L)));
+        sidebarLanguage.Add(() => ToolTip.SetTip(fullLock, ShortcutTip(Ui.Text("Закрыть контейнер · вход по мастер-паролю"), Key.L, true)));
         var credit = new HyperlinkButton
         {
             NavigateUri = new Uri("https://skopka.ru/"),
@@ -68,7 +70,7 @@ internal sealed partial class StudioWindow
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
         };
         ToolTip.SetTip(credit, credit.NavigateUri.Host);
-        var tools = Row(screenLock, fullLock, settingsNav);
+        var tools = Row(screenLock, fullLock, settingsNav, HelpButton());
         tools.HorizontalAlignment = HorizontalAlignment.Center;
         var footer = new StackPanel { Spacing = 8, Children = { editorToggle, tools, modeButton, credit } };
         DockPanel.SetDock(footer, Dock.Bottom); side.Children.Add(footer);
@@ -85,7 +87,7 @@ internal sealed partial class StudioWindow
         sidebarLanguage.Add(() =>
         {
             var name = Ui.Text("Назад по истории");
-            ToolTip.SetTip(historyBack, name + (OperatingSystem.IsMacOS() ? " · ⌘[" : " · Alt+←"));
+            ToolTip.SetTip(historyBack, ShortcutTip(name, OperatingSystem.IsMacOS() ? "⌘[" : "Alt+←"));
             Avalonia.Automation.AutomationProperties.SetName(historyBack, name);
         });
         foreach (var refresh in sidebarLanguage) refresh();
@@ -159,6 +161,8 @@ internal sealed partial class StudioWindow
             modeLabel.IsVisible = !sidebarCompact;
             credit.Content = sidebarCompact ? DateTime.Now.Year.ToString() : $"© {DateTime.Now.Year} Dev by SKOPka";
             tools.Orientation = sidebarCompact ? Orientation.Vertical : Orientation.Horizontal;
+            tools.Spacing = sidebarCompact ? 2 : 3;
+            foreach (var tool in tools.Children) tool.Height = sidebarCompact ? 36 : 44;
             screenLock.IsVisible = fullLock.IsVisible = !sidebarCompact || mode == SidebarMode.Compact;
             foreach (var nav in new[] { homeNav, sopsNav, secretsNav, agentNav, base64Nav })
             {
@@ -210,7 +214,7 @@ internal sealed partial class StudioWindow
 
     private static PathIcon Glyph(string geometry) => new() { Data = StreamGeometry.Parse(geometry), Width = 17, Height = 17 };
 
-    private void SetupTool(Button button, Func<string> name, string icon, Action click)
+    private Func<Task> SetupTool(Button button, Func<string> name, string icon, Action click)
     {
         button.Content = Glyph(icon);
         button.Classes.Add("footerTool");
@@ -223,10 +227,9 @@ internal sealed partial class StudioWindow
             Avalonia.Automation.AutomationProperties.SetName(button, name());
             ToolTip.SetTip(button, name());
         });
-        button.Click += async (_, _) =>
-        {
-            if (!busy && button.IsEnabled) await RunNavigation(() => { click(); return Task.CompletedTask; });
-        };
+        Task Activate() => button.IsEnabled ? RunNavigation(() => { click(); return Task.CompletedTask; }) : Task.CompletedTask;
+        button.Click += async (_, _) => await Activate();
+        return Activate;
     }
 
     private void SetupNav(Button button, Func<string> name, string icon, Func<Task> go)

@@ -179,12 +179,15 @@ internal sealed partial class StudioWindow
             HorizontalAlignment = HorizontalAlignment.Left,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
         };
-        returnButton.Click += async (_, _) => await RunAction(() =>
+        Task ReturnToCurrent() => RunAction(() =>
         {
             back();
             SetStatus("");
             return Task.CompletedTask;
         });
+        returnButton.Click += async (_, _) => await ReturnToCurrent();
+        ToolTip.SetTip(returnButton, ShortcutTip(returnButton.Content, "Esc"));
+        BindShortcut(returnButton, Avalonia.Input.Key.Escape, ReturnToCurrent, Avalonia.Input.KeyModifiers.None);
         panel.Children.Add(returnButton);
         var date = Label((old.Details.Favorite ? "★  " : "") + string.Format(Ui.Text("Версия от {0}"), version), 16);
         Paint(date, TextBlock.ForegroundProperty, "AccentInk");

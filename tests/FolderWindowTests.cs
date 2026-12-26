@@ -296,6 +296,9 @@ internal static class FolderWindowTests
         await Idle();
         var table = Field<ListBox>("Записи");
         if (table.ItemCount != 4) throw new Exception("Incorrect imported table");
+        if (ToolTip.GetTip(Field<Button>("Копировать · Bookmark")) is not string bookmarkTip ||
+            !bookmarkTip.Contains("Ctrl+U") || bookmarkTip.Contains("Ctrl+C") || bookmarkTip.Contains("Ctrl+Shift+C"))
+            throw new Exception("URL-only entry should only advertise the URL shortcut");
         table.SelectedItem = table.Items.OfType<ListBoxItem>().Single(i => i.Tag is SecretTitle { Name: "Bookmark" });
         await Idle();
         if (Field<TextBox>("Сервис / URL").Text != "https://example.org" ||

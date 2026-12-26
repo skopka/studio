@@ -67,8 +67,10 @@ internal sealed partial class StudioWindow
         ScrollViewer.SetVerticalScrollBarVisibility(input, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(input, "JSON");
         var path = new TextBox { Text = tab.Query };
-        SearchAction(path);
+        SearchAction(path, focusShortcut: true);
         AutomationProperties.SetName(path, Ui.Text("Поиск"));
+        ToolTip.SetTip(path, ShortcutTip(Ui.Text("Поиск"), Key.F) + Environment.NewLine +
+            ShortcutTip(Ui.Text("Поиск · следующее или предыдущее совпадение"), "Enter / Shift+Enter"));
         var byPath = new CheckBox { Content = Ui.Text("Поиск по пути"), IsChecked = tab.ByPath };
         ToolTip.SetTip(byPath, Ui.Text("Путь, например services.0.name или services[0].name"));
         AutomationProperties.SetName(byPath, Ui.Text("Поиск по пути"));
@@ -254,7 +256,18 @@ internal sealed partial class StudioWindow
         hint.TextWrapping = TextWrapping.Wrap;
         foreach (var control in new Control[] { syntaxPicker, openFile, attachment, import, unlock,
             saveFile, saveAs, copy, target, convert }) control.HorizontalAlignment = HorizontalAlignment.Stretch;
-        EditorGroup("Поиск", SearchGlyph, path, byPath, hint, error);
+        var openSearch = EditorGroup("Поиск", SearchGlyph, path, byPath, hint, error);
+        BindShortcut(content, Key.F, () =>
+        {
+            if (!showEditorMenu)
+            {
+                showEditorMenu = true;
+                RefreshEditorMenu();
+            }
+            if (sidebarCompact) openSearch();
+            FocusSearch(path);
+            return Task.CompletedTask;
+        });
         EditorGroup("Файл и формат", "M2 5H10L12 7H22V19H2Z M4 9V17H20V9Z",
             filename, ownerLabel, syntaxPicker, openFile, attachment);
         EditorGroup("Режим просмотра", "M3 3H21V21H3Z M5 5V19H10V5Z M12 5V19H19V5Z", treeMode, sops, keyOptions, tools);
@@ -474,6 +487,11 @@ internal sealed partial class StudioWindow
             rename.IsEnabled = value.IsReadOnly;
             pencil.IsEnabled = field.IsReadOnly && value.IsReadOnly;
             expand.IsVisible = !value.IsReadOnly;
+            var editHint = ShortcutTip(Ui.Text("Правка поля · применить или отменить"), "Enter / Esc");
+            if (inlineChild != null)
+                editHint += Environment.NewLine + ShortcutTip(Ui.Text("В группе · следующее или предыдущее поле"), "Tab / Shift+Tab");
+            ToolTip.SetTip(field, field.IsReadOnly ? null : editHint);
+            ToolTip.SetTip(value, value.IsReadOnly ? null : editHint);
             if (value.IsReadOnly) ExpandValue(false);
             kind.IsVisible = !value.IsReadOnly && document?.Flat == false;
             pencil.IsVisible = ActiveField()?.Shape == 0 && value.IsReadOnly;
@@ -1770,9 +1788,8 @@ internal sealed partial class StudioWindow
         {
             if (!e.Handled && Editing() && !new Rect(editRow.Bounds.Size).Contains(e.GetPosition(editRow)) && !typeMenu.IsOpen) content.Focus();
         };
-        var modifier = OperatingSystem.IsMacOS() ? "⌘" : "Ctrl+";
-        ToolTip.SetTip(saveFile, modifier + "S");
-        ToolTip.SetTip(saveAs, modifier + "Shift+S");
+        ToolTip.SetTip(saveFile, ShortcutTip(Ui.Text("Сохранить"), Key.S));
+        ToolTip.SetTip(saveAs, ShortcutTip(Ui.Text("Сохранить как…"), Key.S, true));
         Task RequestSave(bool choose) => RunAction(() => Save(choose));
         saveConfiguration = RequestSave;
         saveFile.Click += async (_, _) => await RequestSave(false);

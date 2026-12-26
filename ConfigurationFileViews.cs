@@ -12,7 +12,7 @@ internal sealed partial class StudioWindow
 {
     private const string SearchGlyph = "M10 2A8 8 0 1 0 14.9 16.3L20.6 22L22 20.6L16.3 14.9A8 8 0 0 0 10 2Z M10 4A6 6 0 1 1 10 16A6 6 0 1 1 10 4Z";
 
-    private static void SearchAction(TextBox box)
+    private static void SearchAction(TextBox box, bool focusShortcut = false)
     {
         const string cross = "M4 5.5L5.5 4L12 10.5L18.5 4L20 5.5L13.5 12L20 18.5L18.5 20L12 13.5L5.5 20L4 18.5L10.5 12Z";
         var button = SecretIcon(SearchGlyph, Ui.Text("Поиск"));
@@ -26,7 +26,7 @@ internal sealed partial class StudioWindow
             filled = hasText;
             button.Content = Glyph(hasText ? cross : SearchGlyph);
             var hint = Ui.Text(hasText ? "Очистить поиск" : "Поиск");
-            ToolTip.SetTip(button, hint);
+            ToolTip.SetTip(button, !hasText && focusShortcut ? ShortcutTip(hint, Key.F) : hint);
             AutomationProperties.SetName(button, hint);
         }
         button.Click += (_, _) => { box.Text = ""; box.Focus(); };
