@@ -99,12 +99,38 @@ internal sealed partial class Configuration
 
     private List<ParsingEvent> YamlEvents(string source)
     {
-        var parser = new Parser(new Scanner(new StringReader(source), skipComments: false));
+        // YamlDotNet 18 can reject a comment after a flow collection when the
+        // parser consumes comment tokens. Merge them by source offset instead.
+        var parser = new Parser(new StringReader(source));
         var events = new List<ParsingEvent>();
+        using var comments = Comments().GetEnumerator();
+        bool more = comments.MoveNext();
         while (parser.MoveNext())
         {
+            var current = parser.Current!;
+            if (current is not (StreamStart or DocumentStart))
+                while (more && comments.Current.Start.Index <= current.Start.Index)
+                {
+                    Add(comments.Current);
+                    more = comments.MoveNext();
+                }
+            Add(current);
+        }
+        if (more) throw UnsafeFormat();
+        return events;
+
+        IEnumerable<Comment> Comments()
+        {
+            if (!source.Contains('#')) yield break;
+            var scanner = new Scanner(new StringReader(source), skipComments: false);
+            while (scanner.MoveNext())
+                if (scanner.Current is YamlDotNet.Core.Tokens.Comment c)
+                    yield return new Comment(c.Value, c.IsInline, c.Start, c.End);
+        }
+
+        void Add(ParsingEvent e)
+        {
             if (events.Count >= 200_000) throw UnsafeFormat();
-            var e = parser.Current!;
             // YamlDotNet marks comments after a flow comma as standalone even
             // when they share the line with the preceding scalar.
             if (e is Comment { IsInline: false } c && events.Count > 0 && events[^1] is Scalar last &&
@@ -121,7 +147,6 @@ internal sealed partial class Configuration
             }
             else events.Add(e);
         }
-        return events;
     }
 
     private string TransformYaml(SourceAction action)

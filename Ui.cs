@@ -37,9 +37,16 @@ internal static class Ui
 
     public static string Text(string russian) => English ? russian switch
     {
-        "Декодер Base64" => "Base64 decoder",
-        "Преобразуйте Base64 и Base64URL в текст UTF-8." => "Decode Base64 and Base64URL as UTF-8 text.",
-        "Открыть декодер" => "Open decoder",
+        "Кодируйте текст в Base64 или Base64URL и декодируйте оба формата." => "Encode text as Base64 or Base64URL and decode either format.",
+        "Открыть Base64" => "Open Base64",
+        "Декодировать" => "Decode",
+        "В Base64" => "To Base64",
+        "В Base64URL" => "To Base64URL",
+        "Текст UTF-8" => "UTF-8 text",
+        "Введите текст для кодирования" => "Enter text to encode",
+        "Поменять местами" => "Swap",
+        "Некорректный символ Unicode." => "Invalid Unicode character.",
+        "Слишком много текста. Максимум 786 432 байта в UTF-8." => "Input is too long. Maximum 786,432 UTF-8 bytes.",
         "Вставьте строку Base64 или Base64URL" => "Paste a Base64 or Base64URL string",
         "Исходная строка" => "Input",
         "Декодированный текст" => "Decoded text",
@@ -235,6 +242,8 @@ internal static class Ui
         "Настройки файла" => "File settings",
         "ID файла" => "File ID",
         "ID файла для API" => "File ID for API access",
+        "Копировать путь к полю" => "Copy field path",
+        "Путь к полю скопирован." => "Field path copied.",
         "Копировать ID файла" => "Copy file ID",
         "Название в проекте" => "Display name in project",
         "Удалить из проекта" => "Remove from project",

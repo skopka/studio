@@ -61,6 +61,29 @@ internal static class FolderWindowTests
         if (!string.IsNullOrEmpty(decoded.Text) || !window.GetVisualDescendants().OfType<TextBlock>()
             .Any(t => t.Classes.Contains("error") && t.IsEffectivelyVisible && t.Text.StartsWith("Некорректная")))
             throw new Exception("Invalid Base64 left stale output or no warning");
+        async Task Mode(string label)
+        {
+            var radio = window.GetVisualDescendants().OfType<RadioButton>().Single(b => Equals(b.Content, label));
+            radio.IsChecked = true;
+            await Idle();
+        }
+        encoded.Text = "SGVs bG8";
+        await Press("Поменять местами");
+        if (encoded.Text != "Hello" || decoded.Text != "SGVsbG8")
+            throw new Exception("Swap added padding to unpadded input");
+        await Mode("В Base64");
+        if (decoded.Text != "SGVsbG8=") throw new Exception("Padding was not restored in standard mode");
+        encoded.Text = "???>>>!";
+        await Idle();
+        if (decoded.Text != "Pz8/Pj4+IQ==") throw new Exception("Standard Base64 encoding");
+        await Mode("В Base64URL");
+        if (decoded.Text != "Pz8_Pj4-IQ" || encoded.Text != "???>>>!") throw new Exception("Base64URL encoding");
+        await Preview("base64-url");
+        await Press("Поменять местами");
+        if (encoded.Text != "Pz8_Pj4-IQ" || decoded.Text != "???>>>!") throw new Exception("Reverse to decode");
+        await Press("Поменять местами");
+        if (encoded.Text != "???>>>!" || decoded.Text != "Pz8_Pj4-IQ") throw new Exception("Reverse to Base64URL");
+        await Mode("Декодировать");
         encoded.Text = "SGVsbG8=";
         await Press("Очистить");
         if (!string.IsNullOrEmpty(encoded.Text) || !string.IsNullOrEmpty(decoded.Text))
@@ -69,7 +92,7 @@ internal static class FolderWindowTests
         await Press("Конфигурация");
         if (!string.IsNullOrEmpty(encoded.Text) || !string.IsNullOrEmpty(decoded.Text))
             throw new Exception("Decoder persisted after navigation");
-        Console.WriteLine("PASS: Base64 tool live decoding, errors, clearing and navigation");
+        Console.WriteLine("PASS: Base64 and Base64URL modes, swap, live decoding, errors, clearing and navigation");
         await WaitFor(() => window.GetVisualDescendants().OfType<ConfigurationLines>().Any());
         var editor = Field<TextBox>("JSON");
         var lines = window.GetVisualDescendants().OfType<ConfigurationLines>().Single();
@@ -197,6 +220,8 @@ internal static class FolderWindowTests
         Field<CheckBox>("Поиск по пути").IsChecked = true;
         Field<TextBox>("Поиск").Text = "notes";
         await Idle();
+        if (!Field<Button>("Копировать путь к полю · $.notes").IsEffectivelyVisible)
+            throw new Exception("Missing full field path at the selected leaf");
         await Press("Изменить значение");
         var value = Field<TextBox>("Значение JSON");
         string draft = string.Join("\n", Enumerable.Repeat("Long text for editing in the field.", 40));

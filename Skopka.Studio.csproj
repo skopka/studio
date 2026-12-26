@@ -38,7 +38,7 @@
     <PackageReference Include="SSH.NET" Version="2026.0.0" />
     <PackageReference Include="KeePassXC.Kdbx" Version="0.4.5" />
     <PackageReference Include="SharpZipLib" Version="1.4.2" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux-')))">
     <BuildLinuxTpm Condition="'$(BuildLinuxTpm)' == ''">true</BuildLinuxTpm>

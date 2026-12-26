@@ -447,9 +447,9 @@ internal sealed partial class StudioWindow
             Action(Ui.Text("Перейти к записям"), () => EnterSection(secretsNav)));
         Card(Row(Glyph(AgentIcon), Label(Ui.Text("SSH-агент"), 21)), Label(Ui.Text("Сопоставляйте ключи OpenSSH с записями Studio.")),
             Action(Ui.Text("Открыть агент"), AgentTool));
-        Card(Row(Glyph(Base64Icon), Label(Ui.Text("Декодер Base64"), 21)),
-            Label(Ui.Text("Преобразуйте Base64 и Base64URL в текст UTF-8.")),
-            Action(Ui.Text("Открыть декодер"), Base64Tool));
+        Card(Row(Glyph(Base64Icon), Label("Base64", 21)),
+            Label(Ui.Text("Кодируйте текст в Base64 или Base64URL и декодируйте оба формата.")),
+            Action(Ui.Text("Открыть Base64"), Base64Tool));
     }
 
     private static Grid SettingRow(string name, Control action, string? description = null) =>

@@ -173,6 +173,28 @@ internal sealed class LocalApiServer : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int pid);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DisconnectNamedPipe(SafePipeHandle pipe);
+
+    internal static async Task WaitForClient(NamedPipeServerStream server, CancellationToken token)
+    {
+        const int noData = unchecked((int)0x800700E8); // HRESULT_FROM_WIN32(ERROR_NO_DATA)
+        while (true)
+        {
+            try
+            {
+                await server.WaitForConnectionAsync(token);
+                return;
+            }
+            catch (IOException ex) when (ex.HResult == noData && !token.IsCancellationRequested)
+            {
+                // A client opened and closed the pipe before ConnectNamedPipe.
+                // .NET still considers it waiting, so managed Disconnect cannot run.
+                if (!DisconnectNamedPipe(server.SafePipeHandle)) throw;
+            }
+        }
+    }
+
     private bool SameUser()
     {
         bool valid = false;
@@ -227,8 +249,17 @@ internal sealed class LocalApiServer : IDisposable
             try
             {
 #if WINDOWS
-                await pipe.WaitForConnectionAsync(stop.Token);
-                if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid)) await Serve(pipe, pid);
+                await WaitForClient(pipe, stop.Token);
+                try
+                {
+                    if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid)) await Serve(pipe, pid);
+                }
+                finally
+                {
+                    // EOF may mark a stream Broken (IsConnected == false). The native
+                    // instance still needs disconnecting before accepting another client.
+                    if (!stop.IsCancellationRequested) pipe.Disconnect();
+                }
 #else
                 using var socket = await listener.AcceptAsync(stop.Token);
                 using var stream = new NetworkStream(socket);
@@ -241,13 +272,6 @@ internal sealed class LocalApiServer : IDisposable
                 await Task.Delay(150);
             }
             catch (Exception) when (stop.IsCancellationRequested) { return; }
-#if WINDOWS
-            finally
-            {
-                try { if (pipe.IsConnected) pipe.Disconnect(); }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
-            }
-#endif
         }
     }
 

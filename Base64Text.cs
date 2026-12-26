@@ -11,12 +11,40 @@ internal static class Base64Text
     internal const int Limit = 1024 * 1024;
 
     internal static bool LooksEncoded(string input) =>
-        Parse(input, out _, probe: true) == Result.Text;
+        Parse(input, out _, out _, probe: true) == Result.Text;
 
-    internal static Result Decode(string input, out string text) => Parse(input, out text, probe: false);
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private static Result Parse(string input, out string text, bool probe)
+    internal static Result Encode(string input, bool url, out string text)
     {
+        text = "";
+        if (input.Length == 0) return Result.Empty;
+        // Keep the output within the decoder's input limit for a round trip.
+        const int maxBytes = Limit / 4 * 3;
+        if (input.Length > maxBytes) return Result.TooLarge;
+        byte[] bytes;
+        try
+        {
+            if (StrictUtf8.GetByteCount(input) > maxBytes) return Result.TooLarge;
+            bytes = StrictUtf8.GetBytes(input);
+        }
+        catch (EncoderFallbackException) { return Result.Invalid; }
+        try
+        {
+            text = url ? Base64Url.EncodeToString(bytes) : Convert.ToBase64String(bytes);
+            return Result.Text;
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal static Result Decode(string input, out string text) => Decode(input, out text, out _);
+
+    internal static Result Decode(string input, out string text, out bool? urlFormat) =>
+        Parse(input, out text, out urlFormat, probe: false);
+
+    private static Result Parse(string input, out string text, out bool? urlFormat, bool probe)
+    {
+        urlFormat = null;
         text = "";
         if (input.Length > Limit) return Result.TooLarge;
         if (string.IsNullOrWhiteSpace(input)) return Result.Empty;
@@ -56,7 +84,13 @@ internal static class Base64Text
                     (Rune.IsControl(rune) && rune.Value is not ('\t' or '\r' or '\n'))) return Result.Binary;
                 rest = rest[consumed..];
             }
-            if (!probe) text = Encoding.UTF8.GetString(bytes, 0, count);
+            if (!probe)
+            {
+                text = Encoding.UTF8.GetString(bytes, 0, count);
+                // Prefer the encoder that preserves the alphabet and padding on swap.
+                if (url || (!standard && padding == 0 && length % 4 != 0)) urlFormat = true;
+                else if (standard || padding != 0) urlFormat = false;
+            }
             return Result.Text;
         }
         finally

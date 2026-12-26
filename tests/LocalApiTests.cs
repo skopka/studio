@@ -1,4 +1,7 @@
 using System.Diagnostics;
+#if WINDOWS
+using System.IO.Pipes;
+#endif
 using System.Text;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -9,6 +12,86 @@ using Skopka.Studio;
 
 internal static class LocalApiTests
 {
+    private static async Task CheckListenerRecovery()
+    {
+#if WINDOWS
+        // Connect and close before the first wait, without racing the listener task.
+        var name = $"Studio.test.{Guid.NewGuid():N}";
+        using (var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                   PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+        {
+            using (var early = new NamedPipeClientStream(".", name)) await early.ConnectAsync(2000);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var listening = LocalApiServer.WaitForClient(pipe, timeout.Token);
+            using var next = new NamedPipeClientStream(".", name);
+            await next.ConnectAsync(timeout.Token);
+            await listening;
+            pipe.Disconnect();
+        }
+#endif
+        int requests = 0;
+        using var server = new LocalApiServer((peer, query, token) =>
+        {
+            requests++;
+            return Task.FromResult<byte[]>(null);
+        });
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "python" : "python3")
+        {
+            WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardError = true, RedirectStandardOutput = true
+        };
+        start.ArgumentList.Add("-B");
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add($$"""
+            import os, struct, time
+            from skopka_studio import Studio, _windows, _unix
+            pid = {{Environment.ProcessId}}
+            client = Studio(pid)
+            connect = _windows if os.name == 'nt' else _unix
+
+            def check(stage):
+                try:
+                    client.token(project='Fixture', name='Probe')
+                except PermissionError as ex:
+                    if str(ex) == 'Denied, busy or value unavailable':
+                        return
+                    raise
+                except Exception as ex:
+                    raise RuntimeError(stage) from ex
+                raise RuntimeError('Expected test denial')
+
+            check('baseline')
+            if os.name == 'nt':
+                time.sleep(0.25)
+                os.path.exists(rf'\\.\pipe\Skopka.Studio.password.v1.{pid}')
+                check('after os.path.exists')
+                with connect(pid):
+                    pass
+                check('after immediate close')
+            for payload in (b'', b'x', struct.pack('<i', 20) + b'{'):
+                with connect(pid) as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    time.sleep(0.1)
+                check('after EOF at byte ' + str(len(payload)))
+            with connect(pid) as stream:
+                stream.write(b'x')
+                stream.flush()
+                time.sleep(5.5)
+                check('while stalled client still holds its handle')
+            check('after timeout')
+            """);
+        using var client = Process.Start(start)!;
+        try
+        {
+            await client.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(25));
+            if (client.ExitCode != 0) throw new Exception(await client.StandardError.ReadToEndAsync());
+            if (requests != (OperatingSystem.IsWindows() ? 8 : 6)) throw new Exception("Unexpected API dispatch count");
+        }
+        finally { if (!client.HasExited) client.Kill(); }
+        Console.WriteLine("PASS: listener survives empty connection, partial frames, read timeout and reconnect");
+    }
+
     private static async Task CheckRestart(IClassicDesktopStyleApplicationLifetime desktop, string directory)
     {
         const string master = "disposable test master";
@@ -158,7 +241,11 @@ internal static class LocalApiTests
         {
             if (!success) throw new Exception(step);
         }
-        if (desktop.Args.Contains("--local-api")) await CheckRestart(desktop, Path.Combine(directory, "restart"));
+        if (desktop.Args.Contains("--local-api"))
+        {
+            await CheckListenerRecovery();
+            await CheckRestart(desktop, Path.Combine(directory, "restart"));
+        }
         var grants = new ApiGrants();
         var key = new ApiGrant(new(1, 2, "pwsh"), Guid.NewGuid(), Guid.NewGuid());
         var categories = Enum.GetValues<ApiPermission>();
@@ -217,7 +304,7 @@ internal static class LocalApiTests
             "Legacy key derivation and public field isolation");
         manager.SelectProject(project.Id);
         var file = Path.Combine(directory, "config.json");
-        var config = new Configuration("""{"db":{"password":"test-value","user":"demo"},"items":[42],"open":"clear"}""");
+        var config = new Configuration("""{"db":{"password":"test-value","user":"demo"},"items":[42],"open":"clear","stacks/shared/kubernetes/kubeconfig.test.local":"fixture-config"}""");
         var ciphertext = await manager.ProtectConfiguration(config, identity.Id, ["$.open"]);
         await File.WriteAllTextAsync(file, ciphertext);
         manager.ConfigureFile(file, project.Id, "JSON", identity.Id, displayName: "Database");
@@ -397,6 +484,10 @@ internal static class LocalApiTests
                 assert p == "абв-1234"
                 assert api.password(entry_id="{{title.Id}}") == p
                 assert api.credential(entry_id="{{title.Id}}") == ("sample", p)
+                import os
+                from skopka_studio import _windows, _unix
+                with (_windows if os.name == 'nt' else _unix)({{Environment.ProcessId}}):
+                    pass
                 assert Studio({{Environment.ProcessId}}).password(entry_id="{{title.Id}}") == p
                 def denied(f, *args, **kwargs):
                     try:
@@ -426,6 +517,8 @@ internal static class LocalApiTests
                 assert api.sops_secret("Work", "Database", "db.password") == "test-value"
                 assert api.sops_secret("Work", "config.json", "$.db.password") == "test-value"
                 assert api.sops_secret("Work", "Database", "items[0]") == "42"
+                assert api.sops_secret(file_id="{{link.Id}}", path='$["stacks/shared/kubernetes/kubeconfig.test.local"]') == "fixture-config"
+                denied(api.sops_secret, file_id="{{link.Id}}", path="stacks/shared/kubernetes/kubeconfig.test.local")
                 assert api.sops_secret("Work", "fixture-YAML", "db.token") == "hello"
                 denied(api.token, project="Other", name="Token")
                 denied(api.sops_secret, file_id="{{otherFileId}}", path="db.password")

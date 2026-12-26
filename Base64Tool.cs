@@ -22,45 +22,87 @@ internal sealed partial class StudioWindow
     {
         ClearDocument();
         SelectSection(base64Nav);
-        Page(Ui.Text("Декодер Base64"));
+        Page("Base64");
         LimitPageWidth();
+        var decode = new RadioButton { Content = Ui.Text("Декодировать"), IsChecked = true };
+        var standard = new RadioButton { Content = Ui.Text("В Base64") };
+        var url = new RadioButton { Content = Ui.Text("В Base64URL") };
+        var modes = new WrapPanel { Children = { decode, standard, url } };
+        var inputLabel = Label("", 17);
+        var outputLabel = Label("", 17);
         var input = new TextBox
         {
             AcceptsReturn = true, IsUndoEnabled = false, TextWrapping = TextWrapping.Wrap,
-            MinHeight = 120, MaxHeight = 240, Watermark = Ui.Text("Вставьте строку Base64 или Base64URL")
+            MinHeight = 120, MaxHeight = 240
         };
         var output = new TextBox
         {
             AcceptsReturn = true, IsReadOnly = true, IsUndoEnabled = false, TextWrapping = TextWrapping.Wrap,
             MinHeight = 120, MaxHeight = 240
         };
-        AutomationProperties.SetName(input, "Base64");
-        AutomationProperties.SetName(output, Ui.Text("Декодированный текст"));
         var error = ErrorLabel("");
-        error.IsVisible = false;
         var copy = Action(Ui.Text("Копировать"), () =>
             output.Text is { Length: > 0 } value && !pendingSystemLock ? CopyText(value) : Task.CompletedTask, "accent");
-        copy.IsEnabled = false;
+        var swap = new Button { Content = Ui.Text("Поменять местами"), MinHeight = copy.MinHeight };
         var clear = new Button { Content = Ui.Text("Очистить"), MinHeight = copy.MinHeight };
         clear.Click += (_, _) => { input.Text = ""; input.Focus(); };
-        input.TextChanging += (_, _) =>
+        var activeMode = decode;
+        bool lastUrl = false;
+        swap.Click += (_, _) =>
+        {
+            if (output.Text is not { Length: > 0 } result || pendingSystemLock) return;
+            var next = activeMode == decode ? (lastUrl ? url : standard) : decode;
+            input.Text = "";
+            next.IsChecked = true;
+            input.Text = result;
+            input.Focus();
+        };
+
+        void ConvertInput()
         {
             if (section != base64Nav) return;
             SetStatus("");
-            var result = Base64Text.Decode(input.Text ?? "", out string value);
+            var source = input.Text ?? "";
+            bool decoding = activeMode == decode;
+            bool? urlFormat = null;
+            var result = decoding
+                ? Base64Text.Decode(source, out string value, out urlFormat)
+                : Base64Text.Encode(source, activeMode == url, out value);
+            if (urlFormat.HasValue) lastUrl = urlFormat.Value;
             output.Text = value;
-            copy.IsEnabled = result == Base64Text.Result.Text;
+            copy.IsEnabled = swap.IsEnabled = result == Base64Text.Result.Text;
             error.Text = result switch
             {
+                Base64Text.Result.Invalid when !decoding => Ui.Text("Некорректный символ Unicode."),
                 Base64Text.Result.Invalid => Ui.Text("Некорректная строка Base64. Проверьте символы и окончание строки."),
                 Base64Text.Result.Binary => Ui.Text("Данные декодированы, но это не текст UTF-8."),
+                Base64Text.Result.TooLarge when !decoding => Ui.Text("Слишком много текста. Максимум 786 432 байта в UTF-8."),
                 Base64Text.Result.TooLarge => Ui.Text("Слишком длинная строка. Максимум 1 048 576 символов."),
                 _ => ""
             };
             error.IsVisible = error.Text.Length > 0;
-        };
-        Card(Label(Ui.Text("Исходная строка"), 17), input, error,
-            Label(Ui.Text("Декодированный текст"), 17), output, Row(copy, clear));
+        }
+
+        void ChangeMode(RadioButton mode)
+        {
+            activeMode = mode;
+            bool decoding = mode == decode;
+            if (!decoding) lastUrl = mode == url;
+            inputLabel.Text = decoding ? Ui.Text("Исходная строка") : Ui.Text("Текст UTF-8");
+            outputLabel.Text = decoding ? Ui.Text("Декодированный текст") : mode == url ? "Base64URL" : "Base64";
+            input.Watermark = Ui.Text(decoding ? "Вставьте строку Base64 или Base64URL" : "Введите текст для кодирования");
+            AutomationProperties.SetName(input, decoding ? "Base64" : inputLabel.Text);
+            AutomationProperties.SetName(output, outputLabel.Text);
+            ConvertInput();
+        }
+        foreach (var mode in new[] { decode, standard, url })
+        {
+            mode.Margin = new Thickness(0, 0, 20, 0);
+            mode.IsCheckedChanged += (_, _) => { if (mode.IsChecked == true) ChangeMode(mode); };
+        }
+        input.TextChanging += (_, _) => ConvertInput();
+        Card(modes, inputLabel, input, error, outputLabel, output, Row(copy, swap, clear));
+        ChangeMode(decode);
         body.DetachedFromVisualTree += (_, _) => { input.Text = null; output.Text = null; };
         Dispatcher.UIThread.Post(() => input.Focus(), DispatcherPriority.Input);
     }

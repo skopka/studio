@@ -1048,6 +1048,19 @@ internal sealed partial class StudioWindow
                 });
                 breadcrumbs.Children.Add(link);
             }
+            if (node.Shape != 0) return;
+
+            var path = config.Paths[node];
+            var copyFieldPath = SecretIcon(
+                "M7 7H11V9H7A3 3 0 0 0 7 15H11V17H7A5 5 0 0 1 7 7Z M8 11H16V13H8Z M17 7H13V9H17A3 3 0 0 1 17 15H13V17H17A5 5 0 0 0 17 7Z",
+                Ui.Text("Копировать путь к полю") + " · " + path);
+            copyFieldPath.Click += async (_, _) => await RunAction(async () =>
+            {
+                if (pendingSystemLock || body != host || selected != node || document != config || input.Text != config.Text) return;
+                await CopyText(path);
+                if (!pendingSystemLock) SetStatus(Ui.Text("Путь к полю скопирован."));
+            });
+            breadcrumbs.Children.Add(copyFieldPath);
         }
 
         void Inspect(JsonItem node, JsonItem? childToEdit = null)
