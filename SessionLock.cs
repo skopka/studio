@@ -55,7 +55,7 @@ internal sealed partial class StudioWindow
             if (idleMinutes > 0 && Environment.TickCount64 - lastActivity >= idleMinutes * 60_000L)
                 LockForAbsence();
         };
-        Opened += (_, _) => timer.Start();
+        OnFirstOpen((_, _) => timer.Start());
         Closed += (_, _) => timer.Stop();
     }
 
@@ -343,24 +343,24 @@ internal sealed partial class StudioWindow
         {
             MacSecurity.SessionChanged callback = locked =>
                 Avalonia.Threading.Dispatcher.UIThread.Post(locked != 0 ? OnComputerLocked : OnComputerUnlocked);
-            Opened += (_, _) => MacSecurity.studio_watch(callback);
+            OnFirstOpen((_, _) => MacSecurity.studio_watch(callback));
             Closed += (_, _) => { MacSecurity.studio_watch(null); GC.KeepAlive(callback); };
             return;
         }
         if (OperatingSystem.IsLinux())
         {
             var stop = new CancellationTokenSource();
-            Opened += async (_, _) =>
+            OnFirstOpen(async (_, _) =>
             {
                 if (!LinuxSession.DisableDumps()) SetStatus(Ui.Text("Не удалось отключить дампы памяти."), error: true);
                 await LinuxSession.Watch(OnComputerLocked, OnComputerUnlocked,
                     () => SetStatus(Ui.Text("Автоблокировка Linux недоступна. Блокируйте секреты вручную."), error: true), stop.Token);
-            };
+            });
             Closed += (_, _) => stop.Cancel();
             return;
         }
         if (!OperatingSystem.IsWindows()) return;
-        Opened += (_, _) =>
+        OnFirstOpen((_, _) =>
         {
             var handle = TryGetPlatformHandle()?.Handle ?? 0;
             if (handle == 0 || !WTSRegisterSessionNotification(handle, 0))
@@ -370,7 +370,7 @@ internal sealed partial class StudioWindow
             }
             notificationWindow = handle;
             Win32Properties.AddWndProcHookCallback(this, OnSessionMessage);
-        };
+        });
         Closed += (_, _) =>
         {
             if (notificationWindow == 0) return;

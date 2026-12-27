@@ -163,6 +163,19 @@ internal sealed class ConfigurationLines : Grid
             RenderFolds();
     }
 
+    internal int? PreviewOffset(PointerReleasedEventArgs e)
+    {
+        if (presenter == null) return null;
+        var layout = presenter.TextLayout;
+        var point = e.GetPosition(presenter);
+        // A DrawableTextRun can report IsInside=false. Check its actual bounds,
+        // using the leading index even when the caret landed at the trailing edge.
+        int offset = layout.HitTestPoint(point).CharacterHit.FirstCharacterIndex;
+        if (!layout.HitTestTextPosition(offset).Contains(point) || collapsed.Any(line => foldable[line].Start == offset))
+            return null;
+        return offset;
+    }
+
     internal void ToggleFold(int line)
     {
         if (!CanFold(line)) return;
@@ -242,6 +255,7 @@ internal sealed class ConfigurationLines : Grid
         Children.Add(new Canvas { Children = { Marker } });
         input.PropertyChanged += (_, e) =>
         {
+            if (e.Property == SourcePresenter.PreviewsProperty) lastLayout = null;
             if (e.Property == TextBox.CaretIndexProperty) UpdateCaret();
             if (e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty)
                 RangeLayer.InvalidateVisual();

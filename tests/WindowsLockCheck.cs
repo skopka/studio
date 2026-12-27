@@ -33,6 +33,11 @@ public sealed class WindowsLockCheck : Application
         {
             try
             {
+                if (desktop.Args?.Contains("--windows-tray") == true)
+                {
+                    await CheckTray(directory.FullName);
+                    return;
+                }
                 if (desktop.Args?.Contains("--unlock-return") == true)
                 {
                     await CheckUnlockReturn(desktop, window, manager, directory.FullName);
@@ -2408,6 +2413,161 @@ public sealed class WindowsLockCheck : Application
             finally { window.Close(); manager.Dispose(); directory.Delete(true); }
         });
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task CheckTray(string root)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, "tray")).FullName;
+        using var store = new SecretManager(Path.Combine(dir, "vault.bin"));
+        store.Create("disposable test password");
+        var pair = await SecretGenerator.Age();
+        var key = store.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Demo", "Test key", SecretKind.Age),
+            pair.Private) { Details = new SecretDetails { PublicKey = pair.Public } }, []);
+        var source = await store.ProtectConfiguration(new Configuration("""{"env":"private-demo","group":{"value":"nested-test"}}"""), key.Id, []);
+        var window = new StudioWindow(store, dir) { ShowInTaskbar = false, Width = 1400 };
+        T Field<T>(string name) where T : Control => window.GetVisualDescendants().OfType<T>()
+            .Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == name);
+        async Task Click(string name)
+        {
+            Field<Button>(name).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(250);
+        }
+        TrayIcon Icon() => (TrayIcon)typeof(StudioWindow).GetField("trayIcon",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window);
+        async Task TrayClick(string text)
+        {
+            var items = Icon()?.Menu?.Items.OfType<NativeMenuItem>().ToArray();
+            if (items == null || !items.Select(i => i.Header).SequenceEqual(["Открыть", "Выйти"]))
+                throw new Exception("Unexpected tray menu");
+            var item = items.Single(i => i.Header == text);
+            typeof(NativeMenuItem).GetInterface("INativeMenuItemExporterEventsImplBridge")!
+                .GetMethod("RaiseClicked")!.Invoke(item, null);
+            await Task.Delay(180);
+        }
+        void CloseButton() => SendMessageW(window.TryGetPlatformHandle()!.Handle, 0x0010, 0, 0);
+        const string option = "При закрытии сворачивать в системный трей";
+        try
+        {
+            window.Show();
+            await Click("Настройки");
+            var toggle = Field<ToggleSwitch>(option);
+            if (toggle.IsChecked != false || Icon() != null) throw new Exception("Tray must be opt-in");
+            toggle.IsChecked = true;
+            if (Icon()?.IsVisible != true) throw new Exception("Tray icon missing");
+            await Click("Конфигурация");
+            var editor = Field<TextBox>("JSON");
+            editor.Text = source;
+            await Task.Delay(450);
+            Field<CheckBox>("Дерево").IsChecked = true;
+            var tree = Field<TreeView>("Дерево ключей");
+            var preview = Field<CheckBox>("Показать все значения");
+            bool Shows(string text) => tree.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
+            async Task Reveal()
+            {
+                window.Activate();
+                for (var i = 0; i < 50 && !window.IsActive; i++) await Task.Delay(40);
+                if (!window.IsActive) throw new Exception("Test window did not receive focus");
+                preview.IsChecked = true;
+                for (var i = 0; i < 200 && !tree.IsEffectivelyEnabled; i++) await Task.Delay(50);
+                await Task.Delay(100);
+            }
+            for (var i = 0; i < 50 && !Shows("••••••••"); i++) await Task.Delay(40);
+            if (!Shows("••••••••")) throw new Exception("Masked tree not rendered");
+            if (preview.IsChecked == true || Shows("private-demo")) throw new Exception("Unmasked by default");
+            var keys = Field<ComboBox>("Ключ age");
+            keys.SelectedIndex = -1;
+            await Reveal();
+            if (preview.IsChecked == true || Shows("private-demo")) throw new Exception("Preview without a key");
+            keys.SelectedIndex = 0;
+            await Reveal();
+            if (!Shows("private-demo")) throw new Exception("Missing secret");
+            preview.IsChecked = false;
+            if (Shows("private-demo") || !Shows("••••••••")) throw new Exception("Did not mask on toggle");
+            preview.IsChecked = true;
+            var other = new Window { ShowInTaskbar = false, Width = 100, Height = 100 };
+            other.Show();
+            other.Activate();
+            try
+            {
+                for (var i = 0; i < 50 && window.IsActive; i++) await Task.Delay(40);
+                if (window.IsActive) throw new Exception("Could not test deactivation");
+            }
+            finally { other.Close(); }
+            window.Activate();
+            for (var i = 0; i < 200 && !tree.IsEffectivelyEnabled; i++) await Task.Delay(50);
+            if (preview.IsChecked == true || Shows("private-demo")) throw new Exception("Preview survived deactivation");
+            await Reveal();
+            var parent = ((TreeViewItem)tree.Items[0]!).Items.OfType<TreeViewItem>().Single(t => t.Tag is JsonItem { Name: "group" });
+            parent.IsExpanded = true;
+            await Task.Delay(180);
+            if (!Shows("private-demo") || !Shows("nested-test") || editor.Text != source)
+                throw new Exception("Missing preview or changed ciphertext");
+            var mode = Field<CheckBox>("Дерево");
+            mode.IsChecked = false;
+            await Task.Delay(180);
+            var presenter = editor.GetVisualDescendants().OfType<SourcePresenter>().Single();
+            var previews = presenter.GetValue(SourcePresenter.PreviewsProperty);
+            if (!editor.IsReadOnly || editor.Text != source || previews?.Length != 2 || preview.IsChecked != true)
+                throw new Exception("Source preview lost or changed ciphertext");
+            var token = previews.Single(v => v.Text == "\"private-demo\"");
+            var cipher = source[token.Start..token.End].Trim('"');
+            if (!cipher.StartsWith("ENC[") || !presenter.TextLayout.TextLines.SelectMany(l => l.TextRuns)
+                .Any(r => r.Length == token.End - token.Start && r is Avalonia.Media.TextFormatting.DrawableTextRun))
+                throw new Exception("Source preview not rendered");
+            async Task<MenuFlyout> ValueMenu(double relativeX)
+            {
+                var rect = presenter.TextLayout.HitTestTextPosition(token.Start);
+                var p = presenter.TranslatePoint(new Point(rect.Left + rect.Width * relativeX, rect.Center.Y), window)!.Value * window.RenderScaling;
+                var coords = (int)p.X | ((int)p.Y << 16);
+                var hwnd = window.TryGetPlatformHandle()!.Handle;
+                SendMessageW(hwnd, 0x0200, 0, coords);
+                SendMessageW(hwnd, 0x0201, 1, coords);
+                SendMessageW(hwnd, 0x0202, 0, coords);
+                await Task.Delay(150);
+                var menu = Avalonia.Controls.Primitives.FlyoutBase.GetAttachedFlyout(editor) as MenuFlyout;
+                if (menu?.IsOpen != true || !menu.Items.OfType<MenuItem>().Select(m => m.Header)
+                    .SequenceEqual(["Копировать значение", "Редактировать"]))
+                {
+                    var hit = presenter.TextLayout.HitTestPoint(new Point(rect.Left + rect.Width * relativeX, rect.Center.Y));
+                    throw new Exception($"Missing source menu at {rect}, caret {editor.CaretIndex}, token {token.Start}-{token.End}, selected {editor.SelectionStart}-{editor.SelectionEnd}, active {window.IsActive}, open {menu?.IsOpen}, preview {preview.IsChecked}, hit {hit.IsInside} {hit.CharacterHit.FirstCharacterIndex}/{hit.CharacterHit.TrailingLength}");
+                }
+                return menu;
+            }
+            (await ValueMenu(.2)).Hide();
+            await Task.Delay(150);
+            var editMenu = await ValueMenu(.8);
+            editMenu.Items.OfType<MenuItem>().Last().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            await Task.Delay(150);
+            if (editor.IsReadOnly || preview.IsChecked == true || editor.SelectedText != cipher ||
+                editor.Text != source || presenter.GetValue(SourcePresenter.PreviewsProperty) != null)
+                throw new Exception("Edit did not select the original encrypted value");
+            editor.ClearSelection();
+            await Reveal();
+            if (!editor.IsReadOnly || presenter.GetValue(SourcePresenter.PreviewsProperty)?.Length != 2)
+                throw new Exception("Reveal directly in source mode");
+            mode.IsChecked = true;
+            await Task.Delay(120);
+            Console.WriteLine("PASS: inline source preview, pointer menu and editing original ciphertext");
+            CloseButton();
+            if (window.IsVisible || preview.IsChecked == true || !store.IsOpen) throw new Exception("Tray close failed");
+            await TrayClick("Открыть");
+            if (!window.IsVisible || Shows("private-demo") || Shows("nested-test") || !Shows("••••••••") ||
+                editor.Text != source || !parent.IsExpanded) throw new Exception("Tray restore failed");
+            CloseButton();
+            await TrayClick("Выйти");
+            if (Icon() != null || window.IsVisible) throw new Exception("Tray exit failed");
+            window = new StudioWindow(new SecretManager(Path.Combine(dir, "second.bin")), dir) { ShowInTaskbar = false };
+            window.Show();
+            await Click("Настройки");
+            toggle = Field<ToggleSwitch>(option);
+            if (toggle.IsChecked != true || Icon() == null) throw new Exception("Tray preference not restored");
+            toggle.IsChecked = false;
+            CloseButton();
+            if (window.IsVisible || Icon() != null) throw new Exception("Tray not disabled");
+            Console.WriteLine("PASS: SOPS tree, tray close, restore, exit, preference and opt-out");
+        }
+        finally { if (window.TryGetPlatformHandle() != null) window.Close(); }
     }
 
     private static async Task CheckUnlockReturn(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window,

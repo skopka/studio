@@ -8,8 +8,27 @@ namespace Skopka.Studio;
 // Half-open offsets into the original source. Line is zero-based.
 internal readonly record struct SourceFold(int Line, int Start, int End, bool Scalar = false);
 
+internal readonly record struct SourcePreview(int Start, int End, string Text);
+
 internal sealed partial class Configuration
 {
+    internal SourcePreview[] SourcePreviews(Dictionary<JsonItem, string> values)
+    {
+        return values.Select(pair =>
+        {
+            var (node, value) = pair;
+            // Keep each preview inside its original scalar. In particular, do not let
+            // a newline in a secret look like another key in the document.
+            if (FieldType(node) == NodeType.String)
+            {
+                var escaped = System.Text.Json.JsonEncodedText.Encode(value,
+                    System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString();
+                value = Flat && escaped.Length > 0 ? escaped : "\"" + escaped + "\"";
+            }
+            return new SourcePreview(node.Start, node.End, value);
+        }).ToArray();
+    }
+
     internal SourceFold[] FoldRanges(bool wrapValues = false)
     {
         if (Flat && !wrapValues) return [];
@@ -94,14 +113,13 @@ internal sealed class ConfigurationTextSource : ITextSource
     private readonly string text;
     private readonly int[] boundaries;
     private readonly Dictionary<int, TextRunProperties> styles = new();
-    private readonly Dictionary<int, int> hidden = [];
-    private readonly FormattedText marker;
+    private readonly Dictionary<int, (int Length, FormattedText Marker)> hidden = [];
 
     internal ConfigurationTextSource(string text, TextRunProperties normal, List<SyntaxToken> tokens,
-        TextRunProperties[] palette, SourceFold[] folds, IBrush brush)
+        TextRunProperties[] palette, SourceFold[] folds, IBrush brush, SourcePreview[]? previews, double wrapWidth)
     {
         this.text = text;
-        marker = new FormattedText(" … ", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+        var marker = new FormattedText(" … ", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
             normal.Typeface, normal.FontRenderingEmSize, brush);
         styles[0] = normal;
         foreach (var token in tokens)
@@ -111,8 +129,23 @@ internal sealed class ConfigurationTextSource : ITextSource
         }
         foreach (var fold in folds)
         {
-            hidden[fold.Start] = fold.End - fold.Start;
+            hidden[fold.Start] = (fold.End - fold.Start, marker);
             styles[fold.Start] = normal;
+        }
+        if (previews != null)
+        {
+            foreach (var preview in previews)
+            {
+                // A folded string can start just after its opening quote.
+                if (hidden.ContainsKey(preview.Start) || hidden.ContainsKey(preview.Start + 1)) continue;
+                var label = new FormattedText(preview.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                    normal.Typeface, normal.FontRenderingEmSize, brush);
+                if (wrapWidth > 0 && double.IsFinite(wrapWidth)) label.MaxTextWidth = wrapWidth;
+                label.SetTextDecorations(TextDecorations.Underline);
+                hidden[preview.Start] = (preview.End - preview.Start, label);
+                styles[preview.Start] = palette[(int)Ink.Encrypted];
+                styles.TryAdd(preview.End, normal);
+            }
         }
         boundaries = styles.Keys.Order().ToArray();
     }
@@ -120,7 +153,7 @@ internal sealed class ConfigurationTextSource : ITextSource
     public TextRun? GetTextRun(int index)
     {
         if (index >= text.Length) return null;
-        if (hidden.TryGetValue(index, out var length)) return new Placeholder(length, marker, styles[index]);
+        if (hidden.TryGetValue(index, out var run)) return new Placeholder(run.Length, run.Marker, styles[index]);
         int i = Array.BinarySearch(boundaries, index);
         if (i < 0) i = ~i - 1;
         int end = i + 1 < boundaries.Length ? boundaries[i + 1] : text.Length;

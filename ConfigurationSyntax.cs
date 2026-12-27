@@ -132,6 +132,9 @@ public sealed class SourcePresenter : TextPresenter
     internal static readonly AttachedProperty<SourceFold[]?> FoldsProperty =
         AvaloniaProperty.RegisterAttached<SourcePresenter, Control, SourceFold[]?>("Folds", inherits: true);
 
+    internal static readonly AttachedProperty<SourcePreview[]?> PreviewsProperty =
+        AvaloniaProperty.RegisterAttached<SourcePresenter, Control, SourcePreview[]?>("Previews", inherits: true);
+
     public SourcePresenter()
     {
         ActualThemeVariantChanged += (_, _) => InvalidateTextLayout();
@@ -148,7 +151,8 @@ public sealed class SourcePresenter : TextPresenter
         try { base.OnPropertyChanged(change); }
         finally { paintingSelection = previous; }
         hadSelection = SelectionStart != SelectionEnd;
-        if (change.Property == SyntaxProperty || change.Property == FoldsProperty) InvalidateTextLayout();
+        if (change.Property == SyntaxProperty || change.Property == FoldsProperty || change.Property == PreviewsProperty)
+            InvalidateTextLayout();
     }
 
     protected override void InvalidateTextLayout()
@@ -182,9 +186,10 @@ public sealed class SourcePresenter : TextPresenter
             return base.CreateTextLayout();
         var tokens = ConfigurationSyntax.Scan(text, GetValue(SyntaxProperty));
         var folds = GetValue(FoldsProperty);
+        var previews = GetValue(PreviewsProperty);
         if (tokens.Count is 0 or > 30000)
         {
-            if (folds is not { Length: > 0 }) return base.CreateTextLayout();
+            if (folds is not { Length: > 0 } && previews == null) return base.CreateTextLayout();
             tokens = [];
         }
 
@@ -196,7 +201,8 @@ public sealed class SourcePresenter : TextPresenter
         var normal = new GenericTextRunProperties(face, FontSize, foregroundBrush: Foreground);
         if (folds == null || folds.Length > 0 && folds[^1].End > text.Length) folds = [];
         var source = new ConfigurationTextSource(text, normal, tokens, styles, folds,
-            this.FindResource("AccentInk") as IBrush ?? Brushes.Teal);
+            this.FindResource(ActualThemeVariant, "AccentInk") as IBrush ?? Foreground ?? Brushes.Teal, previews,
+            TextWrapping == TextWrapping.NoWrap ? 0 : constraint.Width);
         var paragraph = new GenericTextParagraphProperties(FlowDirection, TextAlignment, true, false,
             normal, TextWrapping, LineHeight, 0, LetterSpacing);
         return new TextLayout(source, paragraph, TextTrimming.None,

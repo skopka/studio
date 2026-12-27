@@ -535,7 +535,8 @@ internal sealed partial class StudioWindow
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { SetStatus(Ui.Text("Перенос строк изменён только для этого сеанса."), error: true); }
         };
-        Card(Label(Ui.Text("Оформление"), 19), SettingRow(Ui.Text("Тема"), theme), SettingRow(Ui.Text("Язык"), language));
+        Card(Label(Ui.Text("Общие"), 19), SettingRow(Ui.Text("Тема"), theme), SettingRow(Ui.Text("Язык"), language),
+            TraySetting());
         var startup = new ComboBox
         {
             ItemsSource = new[] { Ui.Text("Пустую вкладку"), Ui.Text("Ранее открытые файлы") },

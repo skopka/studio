@@ -338,6 +338,22 @@ internal sealed partial class SecretManager
         return field != null && doc.Raw(field).Trim('"', '\'').EndsWith(",type:str]") ? JsonSerializer.Serialize(value, JsonSerializerOptions.Web) : value;
     }
 
+    internal async Task<Dictionary<JsonItem, string>> ReadPreviewValues(Configuration doc, Guid key)
+    {
+        var text = await ReadConfiguration(doc, key);
+        var plain = new Configuration(text, syntax: doc.Format);
+        if (plain.Sealed) throw Configuration.Ambiguous();
+        plain.RequireSops();
+        var leaves = plain.Leaves(plain.Root).ToDictionary(n => plain.Paths[n]);
+        var values = new Dictionary<JsonItem, string>();
+        foreach (var node in doc.Leaves(doc.Root).Where(doc.Encrypted))
+        {
+            if (!leaves.TryGetValue(doc.Paths[node], out var field)) throw Configuration.Ambiguous();
+            values.Add(node, plain.EditorValue(field));
+        }
+        return values;
+    }
+
     internal async Task<string> ProtectConfiguration(Configuration doc, Guid key, HashSet<string> open)
     {
         doc.RequireSops();

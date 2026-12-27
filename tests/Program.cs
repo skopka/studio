@@ -188,7 +188,8 @@ if (args.Contains("--local-api") || args.Contains("--unlock-return"))
     return;
 }
 
-if (args.Contains("--windows-powershell") || args.Contains("--windows-lock") || args.Contains("--windows-folders") || args.Contains("--windows-updates"))
+if (args.Contains("--windows-powershell") || args.Contains("--windows-lock") || args.Contains("--windows-folders") ||
+    args.Contains("--windows-updates") || args.Contains("--windows-tray"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
     Console.WriteLine("Windows Hello: " + (await WindowsHello.UnavailableReason() ?? "available"));
@@ -944,6 +945,22 @@ try
         await TestCiphertextActions(encryptedConfig, "db.password");
         await TestRecovery(encryptedConfig, "db.password");
         var twice = Damage(Damage(encryptedConfig, "db.password"), "items.0");
+        var treeValues = await manager.ReadPreviewValues(encryptedConfig, transferKey.Id);
+        if (treeValues.ContainsKey(hostField) || treeValues[pwField] != "before" ||
+            treeValues[encryptedConfig.Root.Route("items.1")!.Last()] != "2" ||
+            encryptedConfig.Display(pwField) != "••••••••")
+            throw new Exception("SOPS tree preview leaked into the source or lost a nested value");
+        var previews = encryptedConfig.SourcePreviews(treeValues);
+        if (!previews.Contains(new SourcePreview(pwField.Start, pwField.End, "\"before\"")) ||
+            previews.Any(v => !encryptedConfig.Text[v.Start..v.End].Contains("ENC[")) ||
+            !previews.Any(v => v.Text == "2"))
+            throw new Exception("Source preview lost the encrypted range or value type");
+        try
+        {
+            await manager.ReadPreviewValues(twice, transferKey.Id);
+            throw new Exception("Damaged SOPS tree revealed");
+        }
+        catch (InvalidOperationException) { }
         try
         {
             await manager.RecoverConfiguration(twice, transferKey.Id, twice.Root.Route("db.password")!.Last(), "\"wrong\"");
@@ -1003,6 +1020,10 @@ try
         var text = await manager.ProtectConfiguration(config, transferKey.Id, ["$." + prefix + "host"]);
         var enc = new Configuration(text);
         var pw = enc.Root.Route(prefix + "password")!.Last();
+        var flatPreview = await manager.ReadPreviewValues(enc, transferKey.Id);
+        if (flatPreview[pw] != "before" || flatPreview.ContainsKey(enc.Root.Route(prefix + "host")!.Last()) ||
+            !enc.SourcePreviews(flatPreview).Contains(new SourcePreview(pw.Start, pw.End, "before")))
+            throw new Exception("Flat SOPS tree preview");
         await TestCiphertextActions(enc, prefix + "password");
         await TestRecovery(enc, prefix + "password");
         if (!enc.Sealed || enc.Format != config.Format || enc.Encrypted(enc.Root.Route(prefix + "host")!.Last()) ||

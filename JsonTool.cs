@@ -14,6 +14,7 @@ namespace Skopka.Studio;
 
 internal sealed partial class StudioWindow
 {
+    private Action? maskConfigurationValues;
     internal Func<FilePickerSaveOptions, Task<string?>>? ConfigurationSavePicker { get; set; }
     private async Task<string?> PickConfigurationDestination(FilePickerSaveOptions options)
     {
@@ -104,6 +105,9 @@ internal sealed partial class StudioWindow
         AutomationProperties.SetName(copy, Ui.Text("Копировать JSON"));
         var treeMode = new CheckBox { Content = Ui.Text("Дерево"), IsChecked = tab.Tree };
         AutomationProperties.SetName(treeMode, Ui.Text("Дерево"));
+        var showValues = new CheckBox { Content = Ui.Text("Показать все значения"), IsVisible = false };
+        AutomationProperties.SetName(showValues, Ui.Text("Показать все значения"));
+        ToolTip.SetTip(showValues, Ui.Text("Раскрыть значения в дереве и исходном тексте. Щёлкните по значению в тексте, чтобы скопировать или изменить его."));
         var sops = new CheckBox { Content = "SOPS", IsChecked = tab.Sops };
         var keys = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(keys, Ui.Text("Ключ age"));
@@ -270,7 +274,7 @@ internal sealed partial class StudioWindow
         });
         EditorGroup("Файл и формат", "M2 5H10L12 7H22V19H2Z M4 9V17H20V9Z",
             filename, ownerLabel, syntaxPicker, openFile, attachment);
-        EditorGroup("Режим просмотра", "M3 3H21V21H3Z M5 5V19H10V5Z M12 5V19H19V5Z", treeMode, sops, keyOptions, tools);
+        EditorGroup("Режим просмотра", "M3 3H21V21H3Z M5 5V19H10V5Z M12 5V19H19V5Z", treeMode, showValues, sops, keyOptions, tools);
         EditorGroup("Документ", "M3 3H17L21 7V21H3Z M6 5V10H16V5Z M6 13V19H18V13Z", saveFile, saveAs, copy);
         EditorGroup("Конвертация", "M3 6H16V3L22 7L16 11V8H3Z M21 16H8V13L2 17L8 21V18H21Z", target, convert);
         foreach (var picker in new[] { syntaxPicker, keys, target })
@@ -321,12 +325,58 @@ internal sealed partial class StudioWindow
         NodeType originalType = NodeType.String;
         NodeType editType = NodeType.String;
         JsonItem? inlineChild = null;
+        bool refreshingKeys = false;
+        var secretRows = new Dictionary<JsonItem, (TextBlock Title, string Prefix)>();
+        Dictionary<JsonItem, string>? previewValues = null;
+        int previewRevision = 0;
+        void SetPreview(Dictionary<JsonItem, string>? values)
+        {
+            FlyoutBase.GetAttachedFlyout(input)?.Hide();
+            FlyoutBase.SetAttachedFlyout(input, null);
+            input.SetValue(SourcePresenter.PreviewsProperty, values == null ? null : document!.SourcePreviews(values));
+            previewValues = values;
+            input.IsReadOnly = values != null || Changed();
+            foreach (var (node, row) in secretRows)
+                row.Title.Text = row.Prefix + (values?[node] ?? document!.Display(node));
+        }
+        void MaskValues()
+        {
+            // Ignore late SOPS responses after focus has left the window.
+            previewRevision++;
+            showValues.IsChecked = false;
+        }
+        maskConfigurationValues = MaskValues;
+        void OnDeactivate(object? sender, EventArgs e) => MaskValues();
+        Deactivated += OnDeactivate;
+        showValues.IsCheckedChanged += async (_, _) =>
+        {
+            if (showValues.IsChecked != true) { SetPreview(null); return; }
+            if (previewValues != null) return;
+            await RunAction(async () =>
+            {
+                if (document is not { Sealed: true } config || !await EnsureKey()) return;
+                var key = CurrentKey();
+                var revision = previewRevision;
+                try
+                {
+                    var values = await manager.ReadPreviewValues(config, key);
+                    if (revision != previewRevision || pendingSystemLock || !manager.IsOpen || body != host || document != config ||
+                        input.Text != config.Text || !IsVisible || !IsActive || tab.KeyId != key) return;
+                    SetPreview(values);
+                    SetStatus("");
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or JsonIssue or System.Text.Json.JsonException)
+                {
+                    SetStatus(Ui.Text("Не удалось расшифровать значения. Проверьте ключ и целостность файла."), error: true);
+                }
+            });
+            showValues.IsChecked = previewValues != null;
+        };
         JsonItem? ActiveField() => inlineChild ?? selected;
         bool Editing() => !field.IsReadOnly || !value.IsReadOnly;
         bool Changed() => selected != null && (!field.IsReadOnly && field.Text != ActiveField()?.Name ||
             !value.IsReadOnly && ((value.Text ?? "") != originalValue || editType != originalType));
         hasChanges = Changed;
-        bool refreshingKeys = false;
         void RememberKey(Guid key)
         {
             if (key == Guid.Empty || tab.File == null || manager.Attachment(tab.File) is not { } link) return;
@@ -334,6 +384,7 @@ internal sealed partial class StudioWindow
         }
         void Refresh(Guid id)
         {
+            if (previewValues != null) MaskValues();
             var owner = tab.File == null ? null : manager.FileOwner(tab.File);
             var outside = owner != null && manager.CurrentProject is { } scope && scope.Id != owner.Id;
             import.IsEnabled = !outside;
@@ -382,6 +433,10 @@ internal sealed partial class StudioWindow
         };
         resetConfiguration = () =>
         {
+            Deactivated -= OnDeactivate;
+            maskConfigurationValues = null;
+            MaskValues();
+            secretRows.Clear();
             work.SizeChanged -= Resized;
             status.PropertyChanged -= UpdateStatus;
             status.IsVisible = true;
@@ -465,8 +520,9 @@ internal sealed partial class StudioWindow
             path.IsEnabled = byPath.IsEnabled = treeMode.IsEnabled = !Changed();
             keys.IsEnabled = !Changed() || sealedFile && keys.SelectedItem == null;
             sops.IsEnabled = (!sealedFile || !tab.Sops) && !Changed();
-            input.IsReadOnly = Changed();
+            input.IsReadOnly = previewValues != null || Changed();
             treeFrame.IsVisible = tab.Tree;
+            showValues.IsVisible = sealedFile;
             emptyTree.IsVisible = tab.Tree && string.IsNullOrWhiteSpace(input.Text);
             startFile.IsVisible = CurrentSyntax() is ".env" or "INI";
             startObject.IsVisible = !startFile.IsVisible;
@@ -569,6 +625,7 @@ internal sealed partial class StudioWindow
         treeMode.IsCheckedChanged += (_, _) =>
         {
             tab.Tree = treeMode.IsChecked == true;
+            FlyoutBase.GetAttachedFlyout(input)?.Hide();
             RefreshView();
             if (tab.Tree && selected != null && views.TryGetValue(selected, out var item))
                 Dispatcher.UIThread.Post(() => item.BringIntoView(), DispatcherPriority.Loaded);
@@ -602,6 +659,7 @@ internal sealed partial class StudioWindow
         keys.SelectionChanged += (_, _) =>
         {
             if (refreshingKeys) return;
+            MaskValues();
             var chosen = (keys.SelectedItem as SecretTitle)?.Id ?? Guid.Empty;
             try { RememberKey(chosen); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
@@ -1246,10 +1304,49 @@ internal sealed partial class StudioWindow
         }
         rename.Click += async (_, _) => await RunAction(EditName);
 
+        void ShowValueMenu(JsonItem node)
+        {
+            var revision = previewRevision;
+            bool Current() => revision == previewRevision && previewValues?.ContainsKey(node) == true &&
+                !tab.Tree && !busy && !pendingSystemLock && manager.IsOpen && body == host &&
+                document?.Text == input.Text && !Changed();
+            var copySecret = new MenuItem { Header = Ui.Text("Копировать значение"), Icon = Glyph(CopyPath) };
+            copySecret.Click += async (_, _) =>
+            {
+                if (Current()) await RunAction(() => CopyText(previewValues![node], suggestBase64: true));
+            };
+            var editSecret = new MenuItem { Header = Ui.Text("Редактировать"), Icon = Glyph(EditPath) };
+            editSecret.Click += (_, _) =>
+            {
+                if (!Current()) return;
+                MaskValues();
+                ResetNode();
+                int start = node.Start, end = node.End;
+                var text = input.Text!;
+                if (end > start + 1 && text[start] is '"' or '\'' or '\u0060' && text[end - 1] == text[start])
+                {
+                    start++;
+                    end--;
+                }
+                input.Focus();
+                Highlight(start, end);
+            };
+            var menu = new MenuFlyout { Items = { copySecret, editSecret }, Placement = PlacementMode.Pointer };
+            FlyoutBase.SetAttachedFlyout(input, menu);
+            FlyoutBase.ShowAttachedFlyout(input);
+        }
+
         input.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             if (e.InitialPressMouseButton != MouseButton.Left || Changed() || input.SelectionStart != input.SelectionEnd ||
                 document == null || input.Text != document.Text || e.Source is Avalonia.Controls.Primitives.Thumb) return;
+            if (previewValues != null && lines.PreviewOffset(e) is int offset &&
+                document.AtOffset(offset) is { } preview && preview.Start == offset && previewValues.ContainsKey(preview))
+            {
+                e.Handled = true;
+                ShowValueMenu(preview);
+                return;
+            }
             if (document.AtOffset(input.CaretIndex) is not { } hit) return;
             updatingTree = true;
             try { VisitNode(hit); }
@@ -1349,7 +1446,9 @@ internal sealed partial class StudioWindow
         {
             paths[node] = address;
             if (document!.Encrypted(node)) name = "🔒 " + name;
-            var title = Label((name.Length > 120 ? name[..120] + "…" : name) + "   " + document.Display(node), 14);
+            var prefix = (name.Length > 120 ? name[..120] + "…" : name) + "   ";
+            var title = Label(prefix + (previewValues?.GetValueOrDefault(node) ?? document.Display(node)), 14);
+            if (document.Encrypted(node)) secretRows[node] = (title, prefix);
             var header = new StackPanel { Children = { title } };
             if (node.Comments.Count > 0)
             {
@@ -1549,6 +1648,7 @@ internal sealed partial class StudioWindow
         }
         input.TextChanging += (_, _) =>
         {
+            if (previewValues != null) MaskValues();
             if (settingText) return;
             if (!loading && document?.Sealed == true) beforeSourceEdit ??= document;
             if (input.IsFocused && !loading && tab.RulesChanged)
@@ -1617,6 +1717,8 @@ internal sealed partial class StudioWindow
         startArray.Click += async (_, _) => await RunAction(() => StartTree("[]"));
         async Task Parse()
         {
+            MaskValues();
+            secretRows.Clear();
             parsing?.Cancel();
             using var next = new CancellationTokenSource();
             parsing = next;

@@ -117,7 +117,7 @@ internal sealed partial class StudioWindow : Window
         status.Classes.Add("secondary");
         Width = 1100; Height = 740; MinWidth = 870; MinHeight = 540;
         RememberWindowSize();
-        Opened += (_, _) => RestoreLocalApi();
+        OnFirstOpen((_, _) => RestoreLocalApi());
         Closed += (_, _) => StopLocalApi();
         Closed += (_, _) => manager.Dispose();
         WatchConfigurationTabs();
@@ -126,6 +126,13 @@ internal sealed partial class StudioWindow : Window
         {
             if (busy) { e.Cancel = true; return; }
             if (approvedClose) return;
+            if (trayIcon != null && e.CloseReason == WindowCloseReason.WindowClosing && !e.IsProgrammatic)
+            {
+                e.Cancel = true;
+                maskConfigurationValues?.Invoke();
+                Hide();
+                return;
+            }
             var (form, drafts) = PendingEdits();
             if (!form && !drafts) return;
             if (drafts && manager.IsOpen)
@@ -151,10 +158,22 @@ internal sealed partial class StudioWindow : Window
             Close();
         };
         BuildShell();
+        InitializeTray();
         WatchSystemSession();
         WatchIdleTime();
         WatchMouseNavigation();
         Home();
+    }
+
+    // Show() after a trip to the tray raises Opened again.
+    private void OnFirstOpen(EventHandler handler)
+    {
+        Opened += Start;
+        void Start(object? sender, EventArgs args)
+        {
+            Opened -= Start;
+            handler(sender, args);
+        }
     }
 
     private sealed record WindowSize(double Width, double Height, bool Maximized);
