@@ -12,7 +12,6 @@ internal sealed partial class SecretManager(string path) : IDisposable
     private long retryAt;
     public bool HasPin => studioPin.Exists;
     internal void ConfirmStudioPin(string pin) => studioPin.Confirm(pin);
-    internal int? PinDigits => screenPin?.Digits;
     public bool HelloEnabled => studioPin.Read()?.Hello == true;
     // Display state only. Unlocking still requires the live vault or its master password.
     private bool? knownPinSetting;
@@ -394,7 +393,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
                     var local = studioPin.Read();
                     pinEnabled = Matches(bound, local);
                     if (pinEnabled && local != null && bound.Hello != local.Hello)
-                        opened.Save(opened.Library with { Pin = local with { Digits = bound.Digits ?? local.Digits } });
+                        opened.Save(opened.Library with { Pin = local });
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
             }
@@ -502,7 +501,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
         }
         if (pin == null) return;
         CanConfigureSecrets = false;
-        screenPin = pin with { Digits = bound?.Digits ?? pin.Digits, Hello = pin.Hello && (bound == null || bound.Hello) };
+        screenPin = pin with { Hello = pin.Hello && (bound == null || bound.Hello) };
         ScreenLocked = true;
         AttemptsLeft = 5;
     }
@@ -515,8 +514,7 @@ internal sealed partial class SecretManager(string path) : IDisposable
             if (Environment.TickCount64 < retryAt) return false;
             AttemptsLeft = 5;
         }
-        if (!StudioPin.IsValid(pin) || pin.Length < verifier.Digits)
-            return false;
+        if (!StudioPin.IsValid(pin)) return false;
         var candidate = StudioPin.Derive(pin, verifier.Salt);
         try
         {

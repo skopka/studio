@@ -6,7 +6,7 @@ Skopka Studio is a desktop app for managing secrets, SSH keys and configuration 
 
 ## Beta 18
 
-[Download Studio 0.1.0-beta.19](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.19) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
+[Download Studio 0.1.0-beta.20](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.20) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
 
 [Beta guide](https://studio.skopka.ru/en/docs/) · [Quick start](https://studio.skopka.ru/en/docs/start/) · [Vault and migration](https://studio.skopka.ru/en/docs/vault/) · [SOPS](https://studio.skopka.ru/en/docs/sops/) · [Документация на русском](https://studio.skopka.ru/docs/)
 
@@ -329,7 +329,7 @@ If the vault changes on disk during a session, Studio stops the save. Before reo
 
 ### PIN and quick unlock
 
-In **Settings → Security**, enable the application PIN. Enter 4 to 8 digits and repeat them in the next step. If prompted for confirmation, enter the full PIN and press Enter. Existing four- and six-digit PINs still work.
+In **Settings → Security**, enable the application PIN. Enter 4 to 8 digits and repeat them in the next step. To unlock, enter the full PIN and press Enter or click **Unlock**. Studio checks the PIN only when you submit it. Every incorrect submission of 4 to 8 digits counts as one attempt. Studio no longer stores the PIN length. Existing PINs still work.
 
 After saving your PIN, you can enable Windows Hello if it is available for your user account. Enrollment and each Hello sign-in require confirmation in the system dialog. If you cancel, you can enter your Studio PIN. Use the same settings control to disable Hello. The user profile file `studio-pin.bin` contains a salt and PIN verification hash. New PIN records on Windows use DPAPI for the current user.
 

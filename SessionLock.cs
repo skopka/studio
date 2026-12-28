@@ -273,9 +273,6 @@ internal sealed partial class StudioWindow
         var dialog = PinWindow(dialogTitle ?? (section == settingsNav ? Ui.Text("Перенос хранилища") : SectionTitle()));
         var prompt = Ui.Text("Введите PIN для разблокировки");
         Avalonia.Automation.AutomationProperties.SetName(pin, prompt);
-        int? expectedLength = manager.PinDigits is >= StudioPin.MinLength and <= StudioPin.MaxLength
-            ? manager.PinDigits : null;
-        var heading = expectedLength == null ? Ui.Text("Введите PIN и нажмите Enter") : prompt;
         var error = ErrorLabel("");
         var methods = new Button { Content = Ui.Text("Ввести мастер-пароль") };
         UnlockMethod? alternative = null;
@@ -298,22 +295,25 @@ internal sealed partial class StudioWindow
                     AddUnlockMenu(methods, () => Choose(UnlockMethod.MasterPassword), () => Choose(UnlockMethod.Biometric));
             };
         }
+        var submit = new Button { Content = Ui.Text("Разблокировать"), IsDefault = true };
+        submit.Classes.Add("accent");
         var cancel = new Button { Content = Ui.Text("Отмена"), IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
-        SetPinContent(dialog, heading, pin, error, UnlockActions(methods, cancel));
-        pin.TextChanged += (_, _) => CheckPin(false);
-        pin.KeyDown += (_, e) =>
+        SetPinContent(dialog, prompt, pin, error, new StackPanel
         {
-            if (e.Key == Avalonia.Input.Key.Enter && expectedLength == null) { e.Handled = true; CheckPin(true); }
-        };
-        void CheckPin(bool confirm)
+            Spacing = 10, Children = { UnlockActions(submit, cancel), UnlockActions(methods) }
+        });
+        submit.Click += (_, _) =>
         {
             if (pendingSystemLock || !dialog.IsVisible) return;
             var value = pin.Text ?? "";
-            if (value.Length == 0) return;
-            if (!value.All(char.IsAsciiDigit)) { pin.Text = ""; return; }
-            // Without a length hint, only verify a complete submission, never each prefix.
-            if (value.Length < StudioPin.MinLength || (!confirm && value.Length < (expectedLength ?? StudioPin.MaxLength))) return;
+            if (!StudioPin.IsValid(value))
+            {
+                error.Text = Ui.Text("Введите PIN от 4 до 8 цифр.");
+                pin.Focus();
+                pin.SelectAll();
+                return;
+            }
             try
             {
                 if (manager.Resume(value)) { dialog.Close(true); return; }
@@ -332,7 +332,7 @@ internal sealed partial class StudioWindow
             }
             pin.Text = "";
             pin.Focus();
-        }
+        };
         dialog.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => pin.Focus(), Avalonia.Threading.DispatcherPriority.Input);
         var previous = pinDialog;
         pinDialog = dialog;

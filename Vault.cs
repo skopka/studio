@@ -30,8 +30,6 @@ internal sealed partial record Library(string[] Identities, string[] Files)
 
 internal sealed record PinVerifier(byte[] Salt, byte[] Hash)
 {
-    // This optional hint is stored only inside the authenticated vault.
-    public int? Digits { get; init; }
     public bool Hello { get; init; }
 }
 
@@ -284,8 +282,27 @@ internal sealed partial class Vault : IDisposable
             CommitEnvelope(migrated, data);
             return;
         }
-        Read(data, candidate, root => root.GetProperty("Secrets").GetArrayLength());
+        var updated = Read(data, candidate, root =>
+        {
+            _ = root.GetProperty("Secrets").GetArrayLength();
+            if (!root.TryGetProperty("Pin", out var pin) || pin.ValueKind != JsonValueKind.Object ||
+                !pin.TryGetProperty("Digits", out _)) return null;
+
+            // Drop only the legacy hint, preserving drafts and unknown payload fields.
+            var payload = root.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+            payload["Pin"] = JsonSerializer.SerializeToElement(pin.EnumerateObject()
+                .Where(p => p.Name != "Digits").ToDictionary(p => p.Name, p => p.Value));
+            return EncryptPayload(payload, candidate, salt, Header);
+        });
         envelope = data;
+        if (updated != null)
+        {
+            try { CommitEnvelope(updated, data); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Keep read-only vaults usable. Normal saves also omit the old property.
+            }
+        }
     }
 
     private static T Read<T>(byte[] data, byte[] candidate, Func<JsonElement, T> select)

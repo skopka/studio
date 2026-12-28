@@ -110,7 +110,6 @@ internal static class Ui
         "У файла есть дополнительные потоки данных. Сохраните изменения в новый файл." =>
             "The file has additional data streams. Save your changes to a new file.",
         "Нельзя заменять ссылку." => "Cannot replace a symbolic link.",
-        "Введите PIN и нажмите Enter" => "Enter your PIN and press Enter",
         "Не удалось сохранить права доступа к файлу." => "Cannot preserve file permissions.",
         "Контрольная сумма утилиты не совпадает. Переустановите Studio." => "Tool checksum mismatch. Reinstall Studio.",
         "Контейнер изменён извне. Файл сохранён без изменений. Перед повторным открытием можно экспортировать снимок сеанса через настройки." => "The vault changed externally. The file was left intact. You can export your session snapshot in Settings before reopening.",

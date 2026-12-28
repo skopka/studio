@@ -424,14 +424,14 @@ try
     using var manager = new SecretManager(vaultPath);
     // The original format had only Identities and Files in its encrypted payload.
     var legacy = "{\"Identities\":[],\"Files\":[]}"u8.ToArray();
-    void WriteLegacy(byte[] legacy, string version = "SKOPKA01")
+    void WriteLegacy(byte[] legacy, string version = "SKOPKA01", string destination = null)
     {
         var envelope = RandomNumberGenerator.GetBytes(52 + legacy.Length);
         Encoding.ASCII.GetBytes(version).CopyTo(envelope, 0);
         var derived = Rfc2898DeriveBytes.Pbkdf2("test passphrase", envelope.AsSpan(8, 16), 600_000, HashAlgorithmName.SHA256, 32);
         using (var cipher = new AesGcm(derived, 16))
             cipher.Encrypt(envelope.AsSpan(24, 12), legacy, envelope.AsSpan(52), envelope.AsSpan(36, 16), envelope.AsSpan(0, 8));
-        File.WriteAllBytes(vaultPath, envelope);
+        File.WriteAllBytes(destination ?? vaultPath, envelope);
     }
     var oldId = Guid.NewGuid();
     WriteLegacy(JsonSerializer.SerializeToUtf8Bytes(new
@@ -513,17 +513,44 @@ try
     if (await manager.ResumeWithHello(0) || !manager.Resume("0123"))
         throw new Exception("Four-digit PIN or disabled Hello failed");
     manager.UpdatePin("0123", "012345");
-    // Older Studio versions wrote only the salt and hash.
     var pinPath = Path.Combine(root, "studio-pin.bin");
-    var record = File.ReadAllBytes(pinPath);
-    if (OperatingSystem.IsWindows())
+    byte[] ReadProfile()
     {
-        if (!record.AsSpan().StartsWith("SPIN1"u8)) throw new Exception("Unprotected PIN verifier");
-        record = ProtectedData.Unprotect(record[5..], null, DataProtectionScope.CurrentUser);
+        var data = File.ReadAllBytes(pinPath);
+        if (!OperatingSystem.IsWindows()) return data;
+        if (!data.AsSpan().StartsWith("SPIN1"u8)) throw new Exception("Unprotected PIN verifier");
+        return ProtectedData.Unprotect(data[5..], null, DataProtectionScope.CurrentUser);
     }
+    var record = ReadProfile();
     if (record.Length != 49) throw new Exception("PIN profile contains unexpected metadata");
     File.WriteAllBytes(pinPath, [..record[..48], 6, 1]);
     if (!manager.HelloEnabled) throw new Exception("Legacy Hello flag unreadable");
+    if (!ReadProfile().SequenceEqual(record[..48].Append((byte)1)))
+        throw new Exception("Legacy PIN length not removed from profile");
+    var oldPinVault = Path.Combine(root, "old-pin.bin");
+    WriteLegacy(JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        Secrets = Array.Empty<ProjectSecret>(), Links = Array.Empty<SecretLink>(), Memberships = new { },
+        Pin = new { Salt = record[..16], Hash = record[16..48], Digits = 6, Hello = true },
+        Extra = "keep this field"
+    }), "SKOPKA04", oldPinVault);
+    using (var upgraded = new SecretManager(oldPinVault))
+    {
+        upgraded.Unlock("test passphrase");
+        var savedPinVault = File.ReadAllBytes(oldPinVault);
+        var decoded = new byte[savedPinVault.Length - 52];
+        using var cipher = new AesGcm(Rfc2898DeriveBytes.Pbkdf2("test passphrase", savedPinVault.AsSpan(8, 16),
+            600_000, HashAlgorithmName.SHA256, 32), 16);
+        cipher.Decrypt(savedPinVault.AsSpan(24, 12), savedPinVault.AsSpan(52), savedPinVault.AsSpan(36, 16),
+            decoded, savedPinVault.AsSpan(0, 8));
+        using var migrated = JsonDocument.Parse(decoded);
+        if (migrated.RootElement.GetProperty("Pin").TryGetProperty("Digits", out _) ||
+            migrated.RootElement.GetProperty("Extra").GetString() != "keep this field" || !upgraded.UsePinForSecrets)
+            throw new Exception("Legacy PIN migration did not preserve the vault without the length hint");
+        upgraded.LockScreen();
+        if (!upgraded.Resume("012345") || !upgraded.IsOpen) throw new Exception("Migrated PIN failed");
+    }
+    Console.WriteLine("PASS: removed legacy PIN length from profile and vault, preserving PIN and Hello");
     File.WriteAllBytes(pinPath, record[..48]);
     if (manager.HelloEnabled) throw new Exception("Legacy PIN settings failed");
     manager.LockScreen();

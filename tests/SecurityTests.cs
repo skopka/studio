@@ -353,12 +353,15 @@ internal static class SecurityTests
             m.EnablePin(pin);
             m.SetUsePinForSecrets(true);
             m.LockScreen();
-            for (int length = 4; length < pin.Length; length++)
-                if (m.Resume(pin[..length]) || m.AttemptsLeft != 5) throw new Exception("PIN prefix");
+            if (m.Resume("123") || m.Resume("abcd") || m.AttemptsLeft != 5) throw new Exception("Invalid PIN format");
             if (!m.Resume(pin) || !m.IsOpen) throw new Exception("Valid PIN rejected");
             m.LockScreen();
             for (int attempt = 1; attempt <= 5; attempt++)
-                if (m.Resume(new string('9',pin.Length)) || m.AttemptsLeft != 5-attempt) throw new Exception("PIN count");
+            {
+                var length = 3 + attempt;
+                var wrong = length < pin.Length ? pin[..length] : new string('9', length);
+                if (m.Resume(wrong) || m.AttemptsLeft != 5 - attempt) throw new Exception("PIN count depends on length");
+            }
             if (m.CanResumeVault || m.ScreenLocked || m.Resume(pin)) throw new Exception("PIN exhausted");
             m.Unlock("test master password");
             m.UpdatePin(pin,null);

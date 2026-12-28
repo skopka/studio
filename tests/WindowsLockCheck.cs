@@ -713,7 +713,8 @@ public sealed class WindowsLockCheck : Application
                 {
                     var row = (StackPanel)Nav(title).Content!;
                     var center = row.TranslatePoint(new Point(row.Bounds.Width / 2, 0), window)!.Value.X;
-                    var expectedCenter = full.TranslatePoint(new Point(full.Bounds.Width / 2, 0), window)!.Value.X;
+                    var footerTools = (StackPanel)full.Parent!;
+                    var expectedCenter = footerTools.TranslatePoint(new Point(footerTools.Bounds.Width / 2, 0), window)!.Value.X;
                     if (Math.Abs(center - expectedCenter) > 2) throw new Exception("Menu switch not centered");
                 }
                 CheckCenteredMenu("Основное меню");
@@ -2242,6 +2243,8 @@ public sealed class WindowsLockCheck : Application
                 Click("Экспорт"); await Idle();
                 if (Active().Title != "Перенос хранилища") throw new Exception("Missing export PIN prompt");
                 Field<TextBox>("Введите PIN для разблокировки").Text = "0421"; await Idle();
+                if (manager.IsOpen) throw new Exception("PIN verified before submission");
+                Click("Разблокировать"); await Idle();
                 if (!manager.IsOpen || Active() == window || Active().Title != "Экспорт хранилища")
                     throw new Exception("PIN did not continue export");
                 Click("Отмена"); await Idle();
@@ -2295,15 +2298,19 @@ public sealed class WindowsLockCheck : Application
                     var dots = new string('●', expected.Length - 1);
                     if (manager.IsOpen || !dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == dots))
                         throw new Exception("Partial PIN did not match the dot indicator");
-                    entry.Text = "9999"; await Idle();
-                    if (expected.Length > 4)
+                    foreach (var wrong in new[] { "9999", "99999999" })
                     {
-                        if (entry.Text != "9999" || manager.AttemptsLeft != 5) throw new Exception("Premature PIN rejection");
-                        entry.Text = new string('9', expected.Length); await Idle();
+                        entry.Text = wrong; await Idle();
+                        if (entry.Text != wrong || manager.AttemptsLeft != 5) throw new Exception("Premature PIN rejection");
                     }
+                    entry.Text = "9999"; await Idle();
+                    Click("Разблокировать"); await Idle();
                     if (manager.AttemptsLeft != 4 || !string.IsNullOrEmpty(entry.Text)) throw new Exception("Incorrect PIN retry state");
                     if (manager.IsOpen || Active() != dialog || !entry.IsFocused) throw new Exception("Incorrect PIN accepted");
                     entry.Text = expected; await Idle();
+                    if (manager.IsOpen || Active() != dialog) throw new Exception("PIN accepted before Enter");
+                    entry.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                    await Idle();
                     if (destination == "Конфигурация")
                     {
                         await Task.Delay(450);
@@ -2790,7 +2797,17 @@ public sealed class WindowsLockCheck : Application
             window.Activate();
         }
         else { Session(true); Session(false); }
-        (await Prompt(pinLabel)).Text = "012345"; await Task.Delay(200);
+        var unlockPin = await Prompt(pinLabel);
+        unlockPin.Text = "01234567"; await Task.Delay(150);
+        if (manager.AttemptsLeft != 5 || unlockPin.Text != "01234567") throw new Exception("Automatic PIN check");
+        unlockPin.Text = "0123"; await Task.Delay(100);
+        Click("Разблокировать"); await Task.Delay(150);
+        if (manager.AttemptsLeft != 4 || !string.IsNullOrEmpty(unlockPin.Text) || !unlockPin.IsFocused)
+            throw new Exception("Shorter PIN submission did not count exactly once");
+        unlockPin.Text = "012345"; await Task.Delay(150);
+        if (manager.IsOpen || manager.AttemptsLeft != 4) throw new Exception("PIN verified on input");
+        unlockPin.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+        await Task.Delay(200);
         if (!manager.IsOpen || Active() != window) throw new Exception("PIN unlock failed");
         Toggle().IsChecked = false;
         Session(true); Session(false); await Task.Delay(150);
