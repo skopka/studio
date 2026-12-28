@@ -163,6 +163,14 @@ internal sealed partial class StudioWindow
             InnerRightContent = valueTools, IsReadOnly = true,
             VerticalContentAlignment = VerticalAlignment.Center, IsUndoEnabled = false };
         AutomationProperties.SetName(value, Ui.Text("Значение JSON"));
+        async void CopySelection(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            if (sender is not TextBox { PasswordChar: '\0', SelectedText: { Length: > 0 } text }) return;
+            e.Handled = true;
+            if (!pendingSystemLock && body == host)
+                await RunAction(() => CopyText(text, suggestBase64: true));
+        }
+        value.CopyingToClipboard += CopySelection;
         const string openLock = "M5 10H15V7A3 3 0 0 0 9 7H7A5 5 0 0 1 17 7V10H19V22H5Z M11 14V18H13V14Z";
         var fieldLock = SecretIcon(LockIcon, "");
         var childLocks = new List<(Button Button, JsonItem Node)>();
@@ -328,16 +336,29 @@ internal sealed partial class StudioWindow
         bool refreshingKeys = false;
         var secretRows = new Dictionary<JsonItem, (TextBlock Title, string Prefix)>();
         Dictionary<JsonItem, string>? previewValues = null;
+        SourceValueEdit? sourceEdit = null;
         int previewRevision = 0;
+        void UpdateSourceAccess()
+        {
+            input.IsReadOnly = Changed() || previewValues != null && (sourceEdit == null || tab.Tree ||
+                Math.Min(input.SelectionStart, input.SelectionEnd) < sourceEdit.Start ||
+                Math.Max(input.SelectionStart, input.SelectionEnd) > sourceEdit.End(input.Text?.Length ?? 0));
+        }
+        input.PropertyChanged += (_, e) =>
+        {
+            if (sourceEdit != null && (e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty))
+                UpdateSourceAccess();
+        };
         void SetPreview(Dictionary<JsonItem, string>? values)
         {
             FlyoutBase.GetAttachedFlyout(input)?.Hide();
             FlyoutBase.SetAttachedFlyout(input, null);
+            sourceEdit = null;
             input.SetValue(SourcePresenter.PreviewsProperty, values == null ? null : document!.SourcePreviews(values));
             previewValues = values;
-            input.IsReadOnly = values != null || Changed();
+            UpdateSourceAccess();
             foreach (var (node, row) in secretRows)
-                row.Title.Text = row.Prefix + (values?[node] ?? document!.Display(node));
+                row.Title.Text = row.Prefix + (values?.GetValueOrDefault(node) ?? document!.Display(node));
         }
         void MaskValues()
         {
@@ -520,9 +541,9 @@ internal sealed partial class StudioWindow
             path.IsEnabled = byPath.IsEnabled = treeMode.IsEnabled = !Changed();
             keys.IsEnabled = !Changed() || sealedFile && keys.SelectedItem == null;
             sops.IsEnabled = (!sealedFile || !tab.Sops) && !Changed();
-            input.IsReadOnly = previewValues != null || Changed();
+            UpdateSourceAccess();
             treeFrame.IsVisible = tab.Tree;
-            showValues.IsVisible = sealedFile;
+            showValues.IsVisible = sealedFile || sourceEdit != null;
             emptyTree.IsVisible = tab.Tree && string.IsNullOrWhiteSpace(input.Text);
             startFile.IsVisible = CurrentSyntax() is ".env" or "INI";
             startObject.IsVisible = !startFile.IsVisible;
@@ -626,6 +647,7 @@ internal sealed partial class StudioWindow
         {
             tab.Tree = treeMode.IsChecked == true;
             FlyoutBase.GetAttachedFlyout(input)?.Hide();
+            if (tab.Tree && sourceEdit != null && document?.Text == input.Text) SetPreview(previewValues);
             RefreshView();
             if (tab.Tree && selected != null && views.TryGetValue(selected, out var item))
                 Dispatcher.UIThread.Post(() => item.BringIntoView(), DispatcherPriority.Loaded);
@@ -799,6 +821,7 @@ internal sealed partial class StudioWindow
         }
         void SetText(string text)
         {
+            if (sourceEdit != null) MaskValues();
             tab.Text = text;
             input.Text = text;
             beforeSourceEdit = null;
@@ -887,6 +910,7 @@ internal sealed partial class StudioWindow
             caption();
             if (input.Text != text) SetText(text);
             await Parse();
+            if (sourceEdit != null && document?.Text == text) SetPreview(previewValues);
             if (!overwrite) { manager.RememberConfiguration(file!); Refresh(Guid.Empty); }
             SetStatus(backup == null ? Ui.Text("Файл сохранён.") :
                 string.Format(Ui.Text("Файл восстановлен. Резервная копия: {0}"), backup));
@@ -1194,6 +1218,7 @@ internal sealed partial class StudioWindow
                 Button trailing = go;
                 if (child.Shape == 0)
                 {
+                    preview.CopyingToClipboard += CopySelection;
                     var copyChild = SecretIcon(CopyPath, Ui.Text("Копировать значение") + " · " + child.Name);
                     copyChild.Click += async (_, _) => await RunAction(() => CopyValue(child));
                     preview.InnerRightContent = Row(eye, copyChild, go);
@@ -1319,19 +1344,24 @@ internal sealed partial class StudioWindow
             editSecret.Click += (_, _) =>
             {
                 if (!Current()) return;
-                MaskValues();
+                sourceEdit = new SourceValueEdit(document!, node, previewValues!);
+                input.SetValue(SourcePresenter.PreviewsProperty, sourceEdit.Previews(input.Text!.Length));
                 ResetNode();
-                int start = node.Start, end = node.End;
-                var text = input.Text!;
-                if (end > start + 1 && text[start] is '"' or '\'' or '\u0060' && text[end - 1] == text[start])
-                {
-                    start++;
-                    end--;
-                }
                 input.Focus();
-                Highlight(start, end);
+                Highlight(sourceEdit.Start, sourceEdit.End(input.Text.Length));
             };
-            var menu = new MenuFlyout { Items = { copySecret, editSecret }, Placement = PlacementMode.Pointer };
+            var menu = new MenuFlyout { Items = { copySecret }, Placement = PlacementMode.Pointer };
+            if (Base64Text.LooksEncoded(previewValues![node]))
+            {
+                var decoded = new MenuItem { Header = Ui.Text("Копировать декодированный текст"), Icon = Glyph(CopyPath) };
+                decoded.Click += async (_, _) =>
+                {
+                    if (Current() && Base64Text.Decode(previewValues![node], out var text) == Base64Text.Result.Text)
+                        await RunAction(() => CopyText(text));
+                };
+                menu.Items.Add(decoded);
+            }
+            menu.Items.Add(editSecret);
             FlyoutBase.SetAttachedFlyout(input, menu);
             FlyoutBase.ShowAttachedFlyout(input);
         }
@@ -1340,6 +1370,7 @@ internal sealed partial class StudioWindow
         {
             if (e.InitialPressMouseButton != MouseButton.Left || Changed() || input.SelectionStart != input.SelectionEnd ||
                 document == null || input.Text != document.Text || e.Source is Avalonia.Controls.Primitives.Thumb) return;
+            if (sourceEdit != null && !input.IsReadOnly) return;
             if (previewValues != null && lines.PreviewOffset(e) is int offset &&
                 document.AtOffset(offset) is { } preview && preview.Start == offset && previewValues.ContainsKey(preview))
             {
@@ -1646,9 +1677,31 @@ internal sealed partial class StudioWindow
             item.Click += async (_, _) => await RunAction(() => TransformSource(action));
             actions.Items.Add(item);
         }
+        input.AddHandler(KeyDownEvent, async (_, e) =>
+        {
+            if (sourceEdit is not { } edit || e.Key != Key.Escape) return;
+            e.Handled = true;
+            input.Text = edit.Original;
+            if (document?.Text != edit.Original) await Parse();
+            if (sourceEdit != edit || document?.Text != edit.Original) return;
+            input.ClearSelection();
+            SetPreview(previewValues);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         input.TextChanging += (_, _) =>
         {
-            if (previewValues != null) MaskValues();
+            if (sourceEdit != null && !settingText && !loading)
+            {
+                var text = input.Text ?? "";
+                // Backspace, Delete and word deletion can cross a selection boundary.
+                if (!sourceEdit.Accepts(text))
+                {
+                    input.Text = tab.Text;
+                    return;
+                }
+                input.SetValue(SourcePresenter.PreviewsProperty, sourceEdit.Previews(text.Length));
+                UpdateSourceAccess();
+            }
+            else if (previewValues != null) MaskValues();
             if (settingText) return;
             if (!loading && document?.Sealed == true) beforeSourceEdit ??= document;
             if (input.IsFocused && !loading && tab.RulesChanged)
@@ -1717,7 +1770,7 @@ internal sealed partial class StudioWindow
         startArray.Click += async (_, _) => await RunAction(() => StartTree("[]"));
         async Task Parse()
         {
-            MaskValues();
+            if (sourceEdit == null) MaskValues();
             secretRows.Clear();
             parsing?.Cancel();
             using var next = new CancellationTokenSource();
@@ -1744,6 +1797,11 @@ internal sealed partial class StudioWindow
                 var parsed = await Task.Run(() => new Configuration(source, next.Token, syntax), next.Token);
                 if (next.IsCancellationRequested || source != input.Text) return;
                 document = parsed;
+                if (sourceEdit != null)
+                {
+                    previewValues = sourceEdit.Rebind(parsed);
+                    if (tab.Tree) SetPreview(previewValues);
+                }
                 lines.SetDocument(parsed);
                 root = parsed.Root;
                 format = parsed.Format;

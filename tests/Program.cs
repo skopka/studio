@@ -935,6 +935,19 @@ try
             throw new Exception("Encrypted YAML comment lost after " + action);
     }
     Console.WriteLine("PASS: SOPS encrypted standalone and inline YAML comments decrypt after formatting");
+    static void CheckSourceEdit(Configuration doc, JsonItem target, Dictionary<JsonItem, string> values)
+    {
+        var edit = new SourceValueEdit(doc, target, values);
+        var replacement = doc.Text[..edit.Start] + "ENC[test]" + doc.Text[edit.End(doc.Text.Length)..];
+        if (!edit.Accepts(replacement) || edit.Accepts(" " + replacement) || edit.Accepts(replacement + " ") ||
+            !doc.Text[edit.Start..edit.End(doc.Text.Length)].StartsWith("ENC["))
+            throw new Exception("Invalid ciphertext edit range in " + doc.Format);
+        var parsed = new Configuration(replacement, syntax: doc.Format);
+        var retained = edit.Rebind(parsed);
+        if (retained.Count != values.Count - 1 || retained.Values.Contains("before") ||
+            !parsed.SourcePreviews(retained).OrderBy(p => p.Start).SequenceEqual(edit.Previews(replacement.Length).OrderBy(p => p.Start)))
+            throw new Exception("Stale ciphertext preview in " + doc.Format);
+    }
     foreach (var sampleConfig in new[] { "{\"db\":{\"host\":\"local\",\"password\":\"before\"},\"items\":[1,2]}",
         "db:\n  host: local\n  password: before\nitems: [1, 2]\n" })
     {
@@ -946,6 +959,7 @@ try
         await TestRecovery(encryptedConfig, "db.password");
         var twice = Damage(Damage(encryptedConfig, "db.password"), "items.0");
         var treeValues = await manager.ReadPreviewValues(encryptedConfig, transferKey.Id);
+        CheckSourceEdit(encryptedConfig, pwField, treeValues);
         if (treeValues.ContainsKey(hostField) || treeValues[pwField] != "before" ||
             treeValues[encryptedConfig.Root.Route("items.1")!.Last()] != "2" ||
             encryptedConfig.Display(pwField) != "••••••••")
@@ -1021,6 +1035,7 @@ try
         var enc = new Configuration(text);
         var pw = enc.Root.Route(prefix + "password")!.Last();
         var flatPreview = await manager.ReadPreviewValues(enc, transferKey.Id);
+        CheckSourceEdit(enc, pw, flatPreview);
         if (flatPreview[pw] != "before" || flatPreview.ContainsKey(enc.Root.Route(prefix + "host")!.Last()) ||
             !enc.SourcePreviews(flatPreview).Contains(new SourcePreview(pw.Start, pw.End, "before")))
             throw new Exception("Flat SOPS tree preview");

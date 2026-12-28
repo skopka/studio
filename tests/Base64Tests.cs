@@ -40,6 +40,7 @@ internal static class Base64Tests
         Verify(" \r\n", Base64Text.Result.Empty);
         Verify("YWJj", Base64Text.Result.Text, "abc");
         Verify("SGVsbG8", Base64Text.Result.Text, "Hello", true);
+        Verify("YWRtaW4=", Base64Text.Result.Text, "admin", true);
         Verify("YQ==", Base64Text.Result.Text, "a", true);
         Verify("SGVs\r\nbG8=\t", Base64Text.Result.Text, "Hello", true);
         foreach (var sample in new[] { "Привет!\r\n\t", "🌿🔑", "password:token", "???>>>", "example!" })

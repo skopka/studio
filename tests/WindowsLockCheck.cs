@@ -2509,7 +2509,7 @@ public sealed class WindowsLockCheck : Application
         var pair = await SecretGenerator.Age();
         var key = store.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Demo", "Test key", SecretKind.Age),
             pair.Private) { Details = new SecretDetails { PublicKey = pair.Public } }, []);
-        var source = await store.ProtectConfiguration(new Configuration("""{"env":"private-demo","group":{"value":"nested-test"}}"""), key.Id, []);
+        var source = await store.ProtectConfiguration(new Configuration("""{"env":"private-demo","group":{"value":"YWRtaW4="}}"""), key.Id, []);
         var window = new StudioWindow(store, dir) { ShowInTaskbar = false, Width = 1400 };
         T Field<T>(string name) where T : Control => window.GetVisualDescendants().OfType<T>()
             .Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == name);
@@ -2587,7 +2587,7 @@ public sealed class WindowsLockCheck : Application
             var parent = ((TreeViewItem)tree.Items[0]!).Items.OfType<TreeViewItem>().Single(t => t.Tag is JsonItem { Name: "group" });
             parent.IsExpanded = true;
             await Task.Delay(180);
-            if (!Shows("private-demo") || !Shows("nested-test") || editor.Text != source)
+            if (!Shows("private-demo") || !Shows("YWRtaW4=") || editor.Text != source)
                 throw new Exception("Missing preview or changed ciphertext");
             var mode = Field<CheckBox>("Дерево");
             mode.IsChecked = false;
@@ -2601,9 +2601,9 @@ public sealed class WindowsLockCheck : Application
             if (!cipher.StartsWith("ENC[") || !presenter.TextLayout.TextLines.SelectMany(l => l.TextRuns)
                 .Any(r => r.Length == token.End - token.Start && r is Avalonia.Media.TextFormatting.DrawableTextRun))
                 throw new Exception("Source preview not rendered");
-            async Task<MenuFlyout> ValueMenu(double relativeX)
+            async Task<MenuFlyout> ValueMenu(SourcePreview target, double relativeX, bool base64 = false)
             {
-                var rect = presenter.TextLayout.HitTestTextPosition(token.Start);
+                var rect = presenter.TextLayout.HitTestTextPosition(target.Start);
                 var p = presenter.TranslatePoint(new Point(rect.Left + rect.Width * relativeX, rect.Center.Y), window)!.Value * window.RenderScaling;
                 var coords = (int)p.X | ((int)p.Y << 16);
                 var hwnd = window.TryGetPlatformHandle()!.Handle;
@@ -2612,33 +2612,61 @@ public sealed class WindowsLockCheck : Application
                 SendMessageW(hwnd, 0x0202, 0, coords);
                 await Task.Delay(150);
                 var menu = Avalonia.Controls.Primitives.FlyoutBase.GetAttachedFlyout(editor) as MenuFlyout;
-                if (menu?.IsOpen != true || !menu.Items.OfType<MenuItem>().Select(m => m.Header)
-                    .SequenceEqual(["Копировать значение", "Редактировать"]))
+                string[] expected = base64 ? ["Копировать значение", "Копировать декодированный текст", "Редактировать"]
+                    : ["Копировать значение", "Редактировать"];
+                if (menu?.IsOpen != true || !menu.Items.OfType<MenuItem>().Select(m => m.Header).SequenceEqual(expected))
                 {
                     var hit = presenter.TextLayout.HitTestPoint(new Point(rect.Left + rect.Width * relativeX, rect.Center.Y));
                     throw new Exception($"Missing source menu at {rect}, caret {editor.CaretIndex}, token {token.Start}-{token.End}, selected {editor.SelectionStart}-{editor.SelectionEnd}, active {window.IsActive}, open {menu?.IsOpen}, preview {preview.IsChecked}, hit {hit.IsInside} {hit.CharacterHit.FirstCharacterIndex}/{hit.CharacterHit.TrailingLength}");
                 }
                 return menu;
             }
-            (await ValueMenu(.2)).Hide();
+            var nested = previews.Single(v => v.Text == "\"YWRtaW4=\"");
+            (await ValueMenu(nested, .2, true)).Hide();
             await Task.Delay(150);
-            var editMenu = await ValueMenu(.8);
+            var editMenu = await ValueMenu(token, .8);
             editMenu.Items.OfType<MenuItem>().Last().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            editMenu.Hide();
             await Task.Delay(150);
-            if (editor.IsReadOnly || preview.IsChecked == true || editor.SelectedText != cipher ||
-                editor.Text != source || presenter.GetValue(SourcePresenter.PreviewsProperty) != null)
+            if (editor.IsReadOnly || preview.IsChecked != true || editor.SelectedText != cipher ||
+                editor.Text != source || presenter.GetValue(SourcePresenter.PreviewsProperty) is not [var visible] || visible != nested)
                 throw new Exception("Edit did not select the original encrypted value");
-            editor.ClearSelection();
-            await Reveal();
-            if (!editor.IsReadOnly || presenter.GetValue(SourcePresenter.PreviewsProperty)?.Length != 2)
-                throw new Exception("Reveal directly in source mode");
+            editor.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "ENC[test]" });
+            await Task.Delay(400);
+            var delta = "ENC[test]".Length - cipher.Length;
+            if (editor.IsReadOnly || preview.IsChecked != true || editor.Text != source.Replace(cipher, "ENC[test]") ||
+                presenter.GetValue(SourcePresenter.PreviewsProperty) is not [var shifted] ||
+                shifted != (nested with { Start = nested.Start + delta, End = nested.End + delta }))
+                throw new Exception("Editing shifted or hid a neighboring preview");
+            void DeleteAt(int position, Key key)
+            {
+                editor.CaretIndex = position;
+                editor.ClearSelection();
+                editor.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+                if (editor.Text != source.Replace(cipher, "ENC[test]") || preview.IsChecked != true)
+                    throw new Exception("Deletion crossed the active scalar boundary");
+            }
+            DeleteAt(token.Start + 1, Key.Back);
+            DeleteAt(token.Start + 1 + "ENC[test]".Length, Key.Delete);
+            editor.SelectAll();
+            if (!editor.IsReadOnly) throw new Exception("Selection outside the active field remained editable");
+            (await ValueMenu(shifted, .8, true)).Hide();
+            editor.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            await Task.Delay(400);
+            if (editor.Text != source || !editor.IsReadOnly || preview.IsChecked != true ||
+                presenter.GetValue(SourcePresenter.PreviewsProperty)?.Length != 2)
+                throw new Exception("Esc did not restore the source preview");
             mode.IsChecked = true;
             await Task.Delay(120);
-            Console.WriteLine("PASS: inline source preview, pointer menu and editing original ciphertext");
+            parent = ((TreeViewItem)tree.Items[0]!).Items.OfType<TreeViewItem>().Single(t => t.Tag is JsonItem { Name: "group" });
+            parent.IsExpanded = true;
+            await Task.Delay(150);
+            if (!Shows("private-demo") || !Shows("YWRtaW4=")) throw new Exception("Lost tree previews after editing");
+            Console.WriteLine("PASS: inline ciphertext editing, Base64 menu, preview offsets and cancellation");
             CloseButton();
             if (window.IsVisible || preview.IsChecked == true || !store.IsOpen) throw new Exception("Tray close failed");
             await TrayClick("Открыть");
-            if (!window.IsVisible || Shows("private-demo") || Shows("nested-test") || !Shows("••••••••") ||
+            if (!window.IsVisible || Shows("private-demo") || Shows("YWRtaW4=") || !Shows("••••••••") ||
                 editor.Text != source || !parent.IsExpanded) throw new Exception("Tray restore failed");
             CloseButton();
             await TrayClick("Выйти");

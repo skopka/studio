@@ -6,7 +6,7 @@ Skopka Studio is a desktop app for managing secrets, SSH keys and configuration 
 
 ## Beta 18
 
-[Download Studio 0.1.0-beta.18](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.18) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
+[Download Studio 0.1.0-beta.19](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.19) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
 
 [Beta guide](https://studio.skopka.ru/en/docs/) · [Quick start](https://studio.skopka.ru/en/docs/start/) · [Vault and migration](https://studio.skopka.ru/en/docs/vault/) · [SOPS](https://studio.skopka.ru/en/docs/sops/) · [Документация на русском](https://studio.skopka.ru/docs/)
 
@@ -124,7 +124,9 @@ After confirmation, Studio sends the key over a verified connection to the syste
 
 For a SOPS file, turn on **Show all values** to decrypt values with the selected age key. The setting applies to the tree and source. Switching tabs or keys, leaving the window, sending Studio to the tray or locking it hides the values again.
 
-Click an underlined value in the source. **Copy value** copies the decrypted contents of that field. **Edit** turns preview off and selects the original `ENC[…]` fragment. The source is read-only during preview. Drafts, search and whole-document copying use the source with encrypted fields.
+Click an underlined value in the source. **Copy value** copies the decrypted contents of that field. If Studio detects Base64-encoded text, the same menu offers **Copy decoded text**.
+
+**Edit** selects the original `ENC[…]` fragment for the chosen field. Other values stay visible and read-only. Press Esc to cancel the edit and restore the field preview. Drafts, search and whole-document copying use the source with encrypted fields.
 
 Studio detects an untitled tab's format automatically, or you can select it manually. On the first save, choose a file name. The tab takes that name. Subsequent saves check for external changes before updating the file. Choose **Save as…** to write to another file.
 

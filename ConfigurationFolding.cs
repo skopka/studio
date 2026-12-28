@@ -10,6 +10,43 @@ internal readonly record struct SourceFold(int Line, int Start, int End, bool Sc
 
 internal readonly record struct SourcePreview(int Start, int End, string Text);
 
+// While one ciphertext is editable, all other runs still refer to the verified
+// source. Only offsets after the editable range can move, even mid-keystroke.
+internal sealed class SourceValueEdit(Configuration original, JsonItem target, Dictionary<JsonItem, string> values)
+{
+    private readonly SourcePreview[] others = original.SourcePreviews(values).Where(p => p.Start != target.Start).ToArray();
+    private readonly Dictionary<int, JsonItem> previous = values.Keys.ToDictionary(n => n.Start);
+    private readonly bool quoted = target.End > target.Start + 1 && original.Text[target.Start] is '"' or '\'' or '\u0060'
+        && original.Text[target.End - 1] == original.Text[target.Start];
+    internal string Original => original.Text;
+    internal int Start => target.Start + (quoted ? 1 : 0);
+    internal int End(int length) => target.End - (quoted ? 1 : 0) + length - Original.Length;
+
+    internal bool Accepts(string text) => End(text.Length) >= Start &&
+        text.AsSpan(0, Start).SequenceEqual(Original.AsSpan(0, Start)) &&
+        text.AsSpan(End(text.Length)).SequenceEqual(Original.AsSpan(End(Original.Length)));
+
+    internal SourcePreview[] Previews(int length)
+    {
+        int delta = length - Original.Length;
+        return delta == 0 ? others : others.Select(p => p.Start < target.Start ? p :
+            p with { Start = p.Start + delta, End = p.End + delta }).ToArray();
+    }
+
+    internal Dictionary<JsonItem, string> Rebind(Configuration parsed)
+    {
+        var result = new Dictionary<JsonItem, string>();
+        foreach (var node in parsed.Leaves(parsed.Root).Where(parsed.Encrypted))
+        {
+            int offset = node.Start > target.Start ? node.Start - (parsed.Text.Length - Original.Length) : node.Start;
+            if (previous.TryGetValue(offset, out var old) && original.Paths[old] == parsed.Paths[node] &&
+                Original.AsSpan(old.Start, old.End - old.Start).SequenceEqual(parsed.Text.AsSpan(node.Start, node.End - node.Start)))
+                result[node] = values[old];
+        }
+        return result;
+    }
+}
+
 internal sealed partial class Configuration
 {
     internal SourcePreview[] SourcePreviews(Dictionary<JsonItem, string> values)
