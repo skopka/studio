@@ -95,6 +95,7 @@ internal static class LocalApiTests
     private static async Task CheckRestart(IClassicDesktopStyleApplicationLifetime desktop, string directory)
     {
         const string master = "disposable test master";
+        const string startup = "Предлагать разблокировать хранилище при запуске";
         const string prompt = "Предлагать разблокировку при возвращении";
         const string pin = "Использовать PIN для разблокировки";
         const string api = "Локальный API";
@@ -130,6 +131,8 @@ internal static class LocalApiTests
             first.SaveProject(new StudioProject(Guid.Empty, "Work"));
             first.AddSecret("Work", "Token", "sample");
             var window = await Open(first);
+            // This scenario needs a locked vault until the first permitted API request.
+            Toggle(startup).IsChecked = false;
             var timer = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "15 мин"));
             ((MenuFlyout)timer.Flyout).Items.Cast<MenuItem>().Single(m => Equals(m.Header, "4 часа"))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -170,7 +173,7 @@ internal static class LocalApiTests
                 using var manager = new SecretManager(vault);
                 var window = await Open(manager);
                 if (Active() != window || manager.IsOpen || manager.CanResumeVault || Toggle(pin).IsChecked != true ||
-                    Toggle(prompt).IsChecked != true || Toggle(api).IsChecked != true ||
+                    Toggle(startup).IsChecked != false || Toggle(prompt).IsChecked != true || Toggle(api).IsChecked != true ||
                     Toggle("Приватные ключи").IsChecked != true || Toggle("Публичные ключи").IsChecked != false ||
                     !window.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "4 часа")))
                     throw new Exception("Security settings not restored before unlock");

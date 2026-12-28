@@ -179,6 +179,9 @@ async function check(build, tmp) {
       assert.equal(await worker.evaluate(() => attempts), 2);
       const settings = await context.newPage();
       await settings.goto(host.allowed_origins[0] + "options.html");
+      const minimum = (await fs.readFile(path.join(__dirname, "../browser/minimum-studio.txt"), "utf8")).trim();
+      assert.equal(await settings.locator("footer strong").innerText(), "Skopka Studio Browser " + (manifest.version_name || manifest.version));
+      assert.ok((await settings.locator("#compatibility").innerText()).includes("Skopka Studio " + minimum + " "));
       const toggle = settings.locator("input[type=checkbox]");
       await settings.waitForFunction(() => !document.querySelector("input").disabled, null, { timeout: 3000 });
       assert.equal(await toggle.isChecked(), false);
