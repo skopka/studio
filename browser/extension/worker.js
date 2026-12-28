@@ -31,7 +31,8 @@ async function loginForm(origin, requestId, automatic, iconId, credential) {
     if (document.visibilityState !== "visible" || !mounted()) return "form";
   }
   const found = fields.find(automatic || !!iconId);
-  if (!found || (iconId && !fields.matches(iconId, found.username))) return "form";
+  if (!found || (iconId && !fields.matches(iconId, found.username) && !fields.matches(iconId, found.password)))
+    return "form";
   const { password, username, form } = found;
   const originalPassword = password.value;
   const ready = () => found.ready() && password.value === originalPassword;
@@ -120,7 +121,7 @@ function mountPicker(requestId, url, count) {
     const rect = anchor.getBoundingClientRect();
     const below = innerHeight - rect.bottom - 12;
     const above = rect.top - 12;
-    const desired = count ? 88 + Math.min(count, 5) * 56 : 214;
+    const desired = count ? 88 + Math.min(count, 5) * 56 + (count > 1 ? 44 : 0) : 236;
     const flip = below < Math.min(desired, 200) && above > below;
     const height = Math.min(desired, flip ? above : below);
     const width = Math.round(Math.min(innerWidth - 16, Math.max(rect.width, 316), 460));
@@ -173,7 +174,8 @@ chrome.runtime.onConnect.addListener(port => {
       active.port = port;
       port.postMessage({ accounts: active.accounts, defaultId: active.defaultId, notice: active.notice });
     } else if (active.notice) {
-      active.finish(message?.request === true && active.notice.key !== "siteDenied" ? { request: true } : null);
+      active.finish(message?.request === true && active.notice.key !== "siteDenied" ?
+        { request: true, length: active.notice.key === "offerGenerate" ? message.length : null } : null);
     } else {
       const account = active.accounts.find(a => a.id === message?.id);
       active.finish(account ? { account, changeDefault: message.changeDefault === true } : null);
@@ -236,6 +238,7 @@ async function setDefault(key, id) {
 
 // The native process owns the session. Keep only approved origins and tab IDs
 // in this worker, never credentials. A new port starts with no approvals.
+const hostName = "ru.skopka.studio";
 let connection, received;
 const sessionSites = new Set();
 const attemptedTabs = new Set();
@@ -243,6 +246,7 @@ const attemptedTabs = new Set();
 function closeConnection(port) {
   if (connection !== port) return;
   connection = undefined;
+  void indicate("offline");
   sessionSites.clear();
   attemptedTabs.clear();
   privateDefaults.clear();
@@ -252,7 +256,7 @@ function closeConnection(port) {
 }
 
 function openConnection() {
-  const port = chrome.runtime.connectNative("ru.skopka.studio");
+  const port = chrome.runtime.connectNative(hostName);
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     closeConnection(port);
@@ -287,15 +291,54 @@ function requestCredential(origin, automatic = false, selection = null) {
   });
 }
 
-async function status(tabId, key) {
-  const [text, color] = key === "fill" ? ["", "#345078"] :
+const feedback = new Map();
+const actionTabs = new Set();
+let studioState = "offline", lastCheck = 0, checking;
+async function indicate(key, tabId) {
+  if (tabId === undefined) {
+    studioState = key;
+    for (const id of actionTabs) if (!feedback.has(id)) void indicate(key, id);
+  }
+  const [text, color] = key === "ready" ? ["●", "#11654e"] :
+    key === "locked" ? ["PIN", "#966100"] : key === "busy" ? ["…", "#966100"] :
+    key === "offline" || key === "host" ? ["–", "#52635b"] :
     key === "choose" ? ["▾", "#11654e"] : key === "confirm" ? ["…", "#345078"] :
-    key === "done" ? ["✓", "#11654e"] : ["!", "#a92034"];
+    ["done", "generated", "saved", "updated", "unchanged"].includes(key) ? ["✓", "#11654e"] : ["!", "#a92034"];
   await Promise.all([
     chrome.action.setBadgeBackgroundColor({ tabId, color }),
     chrome.action.setBadgeText({ tabId, text }),
     chrome.action.setTitle({ tabId, title: chrome.i18n.getMessage(key) })
-  ]);
+  ]).catch(() => {});
+}
+
+async function status(tabId, key) {
+  actionTabs.add(tabId);
+  clearTimeout(feedback.get(tabId));
+  const restore = async () => {
+    feedback.delete(tabId);
+    await indicate(studioState, tabId);
+    void refreshStudio(true);
+  };
+  if (key === "fill") return restore();
+  feedback.set(tabId, setTimeout(restore, ["confirm", "choose"].includes(key) ? 130000 : 5000));
+  await indicate(key, tabId);
+}
+
+// Probes never carry an origin or credentials, and cannot prompt for an unlock.
+async function refreshStudio(force = false) {
+  if (pending || received || checking || (!force && Date.now() - lastCheck < 10000)) return;
+  lastCheck = Date.now();
+  const port = connection;
+  try {
+    checking = port ? requestCredential(undefined, false, { action: "status" }) :
+      chrome.runtime.sendNativeMessage(hostName, { action: "status" });
+    const reply = await checking;
+    if (connection !== port) return;
+    const key = ["ready", "locked", "empty", "busy"].includes(reply?.state) ? reply.state :
+      reply?.error === "denied" ? "denied" : "offline";
+    await indicate(key);
+  } catch { if (!connection) await indicate("host"); }
+  finally { checking = undefined; }
 }
 
 function siteOf(tab) {
@@ -425,9 +468,41 @@ async function run(tab, automatic = false, siteAccess = false, inline = null) {
   return filled?.result ?? "changed";
 }
 
+async function passwordTools(tab, origin, inline) {
+  const requestId = crypto.randomUUID();
+  const target = { tabId: tab.id, documentIds: [inline.documentId] };
+  async function action(choice) {
+    if (!await stillActive(tab) || !await allowedSite(origin)) return "siteDenied";
+    const [page] = await chrome.scripting.executeScript({
+      target, args: [origin, inline.id, requestId, choice],
+      func: (site, id, request, decision) => {
+        if (window !== window.top || !isSecureContext || window.origin !== site ||
+            location.origin !== site || document.visibilityState !== "visible") return "changed";
+        return globalThis.skopkaFields?.passwordAction(id, request, decision);
+      }
+    });
+    return page?.result ?? "changed";
+  }
+  const key = await action(null);
+  if (!["offerGenerate", "offerSave"].includes(key)) return key;
+  const choice = await showPanel(target, requestId, [], null, { key, origin });
+  if (!choice) return "fill";
+  const entry = await action(choice);
+  if (typeof entry === "string") return entry;
+  if (key !== "offerSave" || !await stillActive(tab) || !await allowedSite(origin)) return "changed";
+  await status(tab.id, "confirm");
+  const saving = requestCredential(origin, false, { action: "save", entry });
+  // postMessage serializes the payload synchronously. Do not retain it during consent.
+  entry.password = "";
+  const reply = await saving;
+  if (["saved", "updated"].includes(reply?.state)) sessionSites.delete(origin);
+  if (["saved", "updated", "unchanged", "busy"].includes(reply?.state)) return reply.state;
+  return ["offline", "host"].includes(reply?.error) ? reply.error : "notSaved";
+}
+
 let pending = false;
 async function manualFill(tab, inline = null) {
-  if (pending || received) return;
+  if (pending || (received && !checking)) return;
   pending = true;
   try {
     const origin = siteOf(tab);
@@ -441,7 +516,16 @@ async function manualFill(tab, inline = null) {
       await status(tab.id, "siteDenied");
       return "siteDenied";
     }
-    const result = await run(tab, false, access, inline).catch(() => "changed");
+    if (checking && received) await checking;
+    let result;
+    if (inline?.tools) result = await passwordTools(tab, origin, inline);
+    else {
+      result = await run(tab, false, access, inline).catch(() => "changed");
+      if (result === "form" && !inline && access) {
+        const [page] = await installField(tab.id);
+        if (page?.documentId) result = await passwordTools(tab, origin, { documentId: page.documentId, id: null });
+      }
+    }
     if (result === "done") attemptedTabs.add(tab.id);
     await status(tab.id, result);
     return result;
@@ -454,10 +538,11 @@ async function manualFill(tab, inline = null) {
 chrome.action.onClicked.addListener(tab => manualFill(tab));
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const tab = sender.tab;
-  if (message?.type !== "openAccounts" || typeof message.id !== "string" || sender.id !== chrome.runtime.id ||
+  if (!["openAccounts", "passwordTools"].includes(message?.type) || typeof message.id !== "string" || sender.id !== chrome.runtime.id ||
       sender.frameId !== 0 || !sender.documentId || !tab?.active || !siteOf(tab) ||
       sender.origin !== siteOf(tab) || sender.url !== tab.url) return;
-  manualFill(tab, { id: message.id, documentId: sender.documentId }).then(() => respond(true));
+  manualFill(tab, { id: message.id, documentId: sender.documentId, tools: message.type === "passwordTools" })
+    .then(() => respond(true));
   return true;
 });
 
@@ -471,6 +556,7 @@ async function onPage(tab) {
       sessionSites.delete(origin);
       return;
     }
+    if (checking && received) await checking;
     const result = await run(tab, true);
     if (["done", "fill", "saveFailed"].includes(result)) await status(tab.id, result);
   } catch {
@@ -483,6 +569,15 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status === "complete") void onPage(tab);
 });
 chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void refreshStudio();
   if (sessionSites.size) chrome.tabs.get(tabId).then(onPage).catch(() => {});
 });
-chrome.tabs.onRemoved.addListener(tabId => attemptedTabs.delete(tabId));
+chrome.tabs.onRemoved.addListener(tabId => {
+  actionTabs.delete(tabId);
+  attemptedTabs.delete(tabId);
+  clearTimeout(feedback.get(tabId));
+  feedback.delete(tabId);
+});
+chrome.runtime.onStartup.addListener(() => refreshStudio());
+chrome.runtime.onInstalled.addListener(() => refreshStudio());
+setInterval(() => { if (connection) void refreshStudio(); }, 15000);

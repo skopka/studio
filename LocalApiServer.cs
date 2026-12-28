@@ -20,7 +20,9 @@ internal enum ApiPermission { Passwords, PublicKeys, PrivateKeys, Sops }
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 internal sealed record ApiTarget(string Kind, Guid? Id = null, string? Project = null,
     string? Name = null, string? File = null, string? Path = null, string? Origin = null, bool? Automatic = null,
-    Guid? Ticket = null);
+    Guid? Ticket = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BrowserSave? Entry = null);
 
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, string? Name, bool Credential, ApiTarget? Target = null)
@@ -32,7 +34,7 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
         { Kind: "publicKey" } => ApiField.PublicKey,
         { Kind: "privateKey" } => ApiField.PrivateKey,
         { Kind: "sops" } => ApiField.Sops,
-        { Kind: "browser" or "browserAccounts" or "browserSelect" } => ApiField.Browser,
+        { Kind: "browser" or "browserAccounts" or "browserSelect" or "browserStatus" or "browserSave" } => ApiField.Browser,
         _ => ApiField.Invalid
     };
 
@@ -56,6 +58,9 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
             if (Session == Guid.Empty || Field == ApiField.Invalid) return false;
             if (Target == null) return Selector(Id, Project, Name);
             if (Id != null || Project != null || Name != null || Credential) return false;
+            if (Target.Entry != null && Target.Kind != "browserSave") return false;
+            if (Target.Kind == "browserStatus")
+                return Target is { Automatic: false, Origin: null, Id: null, Ticket: null, Project: null, Name: null, File: null, Path: null };
             if (Field == ApiField.Browser)
                 return Target is { Project: null, Name: null, File: null, Path: null } &&
                     BrowserSite.IsOrigin(Target.Origin) && Target switch
@@ -63,6 +68,7 @@ internal sealed record PasswordRequest(Guid Session, Guid? Id, string? Project, 
                         { Kind: "browserSelect", Automatic: not null, Id: Guid id, Ticket: Guid ticket } =>
                             id != Guid.Empty && ticket != Guid.Empty,
                         { Kind: "browserAccounts", Automatic: not null, Id: null, Ticket: null } => true,
+                        { Kind: "browserSave", Automatic: false, Id: null, Ticket: null, Entry.Valid: true } => true,
                         { Kind: "browser", Id: null, Ticket: null } => true,
                         _ => false
                     };
@@ -301,8 +307,14 @@ internal sealed class LocalApiServer : IDisposable
         if (!SameUser()) return;
 #endif
         var data = new byte[size];
-        await stream.ReadExactlyAsync(data, token);
-        if (JsonSerializer.Deserialize<PasswordRequest>(data) is not { Valid: true } query) return;
+        PasswordRequest? query;
+        try
+        {
+            await stream.ReadExactlyAsync(data, token);
+            query = JsonSerializer.Deserialize<PasswordRequest>(data);
+        }
+        finally { CryptographicOperations.ZeroMemory(data); }
+        if (query is not { Valid: true }) return;
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         var watcher = WatchDisconnect(stream, timeout);
         try

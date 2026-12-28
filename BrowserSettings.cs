@@ -71,6 +71,7 @@ internal sealed partial class StudioWindow
             TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         if (enabled)
         {
+            help.Children.Add(Label(Ui.Text("В трее автоподстановка работает до блокировки. Для сохранения нажмите значок в поле пароля и подтвердите действие в Studio."), 14));
             var revoke = Action(Ui.Text("Сбросить доступ сайтов"), () =>
             {
                 manager.ClearBrowserGrants();

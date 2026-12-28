@@ -8,12 +8,22 @@ using Skopka.Studio;
 
 internal static class BrowserTests
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessageW(nint window, uint message, nint reason, nint data);
+
     internal static async Task Check(SecretManager manager, Func<Window> active, Action<string> click, string master)
     {
         const string origin = "https://login.example.test";
         const string url = "HTTPS://Login.Example.Test:443/signin?return=1";
         var target = new ApiTarget("browser", Origin: origin);
         var request = new PasswordRequest(Guid.NewGuid(), null, null, null, false, target);
+        var write = target with { Kind = "browserSave", Automatic = false, Entry = new("test", "sample") };
+        if (!(request with { Target = write }).Valid ||
+            (request with { Target = write with { Automatic = true } }).Valid ||
+            (request with { Target = write with { Entry = new("test", "") } }).Valid ||
+            (request with { Target = write with { Kind = "browserAccounts" } }).Valid ||
+            (request with { Target = write with { Origin = origin + "/x" } }).Valid)
+            throw new Exception("Invalid save selector validation");
         var select = target with { Kind = "browserSelect", Id = Guid.NewGuid(), Ticket = Guid.NewGuid(), Automatic = false };
         if (!request.Valid || BrowserSite.Origin(url) != origin ||
             !(request with { Target = select }).Valid ||
@@ -51,6 +61,11 @@ internal static class BrowserTests
             throw new Exception("Browser entry filtering");
 
         var window = active();
+        var tray = window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
+            AutomationProperties.GetName(t) == "При закрытии сворачивать в системный трей");
+        tray.IsChecked = true;
+        if (tray.IsChecked != true) throw new Exception("Tray unavailable");
+        void HideStudio() => SendMessageW(window.TryGetPlatformHandle()!.Handle, 0x0010, 0, 0);
         if (Environment.GetCommandLineArgs().Contains("--browser-session"))
         {
             foreach (var edge in new[] { false, true })
@@ -73,9 +88,19 @@ internal static class BrowserTests
                         throw new Exception("The browser, not Studio, must display the picker");
                     duration.SelectedIndex = 1;
                     click("Разрешить");
+                    await Task.Delay(150);
+                    HideStudio();
+                    if (window.IsVisible) throw new Exception("Studio did not hide after approval");
+                    for (int i = 0; i < 400 && (!window.IsVisible || active() == window) && !browser.HasExited; i++)
+                        await Task.Delay(50);
+                    if (!window.IsVisible || active() == window ||
+                        !active().GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == origin) ||
+                        !active().GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Обновить пароль")))
+                        throw new Exception("Missing password update from tray. " + (browser.HasExited ? await errors : "Timed out"));
+                    click("Отклонить");
                     await browser.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                     if (browser.ExitCode != 0 || active() != window) throw new Exception("Browser session fill failed. " + await errors);
-                    Console.WriteLine($"PASS: {(edge ? "Edge" : "Chromium")} field icon, access request, picker, set/clear default, reload and new tab");
+                    Console.WriteLine($"PASS: {(edge ? "Edge" : "Chromium")} field icon, approval, default account, tray autofill and update prompt");
                 }
                 finally { if (!browser.HasExited) browser.Kill(entireProcessTree: true); }
             }
@@ -101,25 +126,39 @@ internal static class BrowserTests
             await input.FlushAsync();
             if (action is not ("" or "auto"))
             {
-                for (int i = 0; i < 160 && active() == window && !client.HasExited; i++) await Task.Delay(50);
+                for (int i = 0; i < 160 && (!window.IsVisible || active() == window) && !client.HasExited; i++) await Task.Delay(50);
                 var dialog = active();
                 if (dialog == window || !dialog.Title!.EndsWith("PID " + client.Id) ||
                     !dialog.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == site))
                     throw new Exception("Missing browser origin or process in confirmation");
-                var pickers = dialog.GetVisualDescendants().OfType<ComboBox>().ToArray();
-                var duration = pickers.Single(p => AutomationProperties.GetName(p) == "Срок доступа");
-                if (duration.SelectedIndex != 0 || !duration.Items.Cast<string>().SequenceEqual(["Один раз", "До конца сеанса"]))
-                    throw new Exception("Invalid browser duration choices or default");
-                var choices = pickers.SingleOrDefault(p => p != duration);
-                if (site == origin && !list)
+                if (action == "save-missing-login")
                 {
-                    if (choices?.ItemCount != 2) throw new Exception("Browser account choices");
-                    choices.SelectedIndex = 1;
+                    dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = "tester";
+                    click("Далее");
+                    for (int i = 0; i < 80 && (active() == window || active() == dialog); i++) await Task.Delay(50);
+                    dialog = active();
+                    if (dialog == window || !dialog.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == site))
+                        throw new Exception("Missing second confirmation after entering login");
                 }
-                else if (choices != null) throw new Exception("Unexpected project grant picker");
-                if (action is "session" or "edit") duration.SelectedIndex = 1;
-                if (action == "edit") Save("Changed during consent", url, "new", "new");
-                click(action == "deny" ? "Отклонить" : "Разрешить");
+                if (action.StartsWith("save-"))
+                    click(action == "save-deny" ? "Отклонить" : action == "save-new" ? "Сохранить" : "Обновить пароль");
+                else
+                {
+                    var pickers = dialog.GetVisualDescendants().OfType<ComboBox>().ToArray();
+                    var duration = pickers.Single(p => AutomationProperties.GetName(p) == "Срок доступа");
+                    if (duration.SelectedIndex != 0 || !duration.Items.Cast<string>().SequenceEqual(["Один раз", "До конца сеанса"]))
+                        throw new Exception("Invalid browser duration choices or default");
+                    var choices = pickers.SingleOrDefault(p => p != duration);
+                    if (site == origin && !list)
+                    {
+                        if (choices?.ItemCount != 2) throw new Exception("Browser account choices");
+                        choices.SelectedIndex = 1;
+                    }
+                    else if (choices != null) throw new Exception("Unexpected project grant picker");
+                    if (action is "session" or "edit") duration.SelectedIndex = 1;
+                    if (action == "edit") Save("Changed during consent", url, "new", "new");
+                    click(action == "deny" ? "Отклонить" : "Разрешить");
+                }
             }
             var output = client.StandardOutput.BaseStream;
             var header = new byte[4];
@@ -127,7 +166,7 @@ internal static class BrowserTests
             var response = new byte[BitConverter.ToInt32(header)];
             await output.ReadExactlyAsync(response).AsTask().WaitAsync(TimeSpan.FromSeconds(8));
             using var doc = JsonDocument.Parse(response);
-            if (active() != window) throw new Exception("Unexpected interactive browser prompt");
+            if (window.IsVisible && active() != window) throw new Exception("Unexpected interactive browser prompt");
             return doc.RootElement.Clone();
         }
         async Task Query(Process client, string site, string action, string expectedLogin = "", string expectedPassword = "")
@@ -173,6 +212,17 @@ internal static class BrowserTests
             Denied(await Select(host, ticket, id));
             Denied(await List(host, "auto"));
             var session = await List(host, "session");
+            HideStudio();
+            async Task<string> Status() => (await Send(host, new { action = "status" }, "", "")).GetProperty("state").GetString();
+            if (await Status() != "ready" || window.IsVisible) throw new Exception("Tray status failed");
+            Denied(await List(other, "auto"));
+            var hidden = await List(host, "auto");
+            var filled = await Select(host, hidden.GetProperty("ticket").GetGuid(), id, automatic: true);
+            if (filled.GetProperty("password").GetString() != sample || window.IsVisible)
+                throw new Exception("Approved background fill in tray");
+            Denied(await List(other, "deny"));
+            if (!window.IsVisible) throw new Exception("Manual confirmation did not restore Studio");
+            Console.WriteLine("PASS: tray background fill, session isolation and manual restore");
             var current = await List(host, "auto");
             Denied(await Select(host, session.GetProperty("ticket").GetGuid(), id));
             Denied(await Select(host, current.GetProperty("ticket").GetGuid(), Guid.NewGuid(), automatic: true));
@@ -235,6 +285,27 @@ internal static class BrowserTests
             manager.Lock();
             manager.Unlock(master);
             manager.SetUsePinForSecrets(false);
+            HideStudio();
+            manager.Lock();
+            Denied(await List(host, "auto"));
+            if (await Status() != "locked" || window.IsVisible || manager.IsOpen) throw new Exception("Tray unlock");
+            manager.Unlock(master);
+            const string signup = "https://signup.example.test";
+            Task<JsonElement> Write(string password, string mode) => Send(host,
+                new { origin = signup, action = "save", entry = new { login = mode == "save-missing-login" ? "" : "tester", password } }, signup, mode);
+            Denied(await Write(sample, "save-deny"));
+            if (manager.BrowserAccounts(signup).Length != 0) throw new Exception("Unapproved write");
+            if ((await Write(sample, "save-new")).GetProperty("state").GetString() != "saved")
+                throw new Exception("Save failed");
+            var created = manager.BrowserAccounts(signup).Single().Title.Id;
+            Denied(await Write("next", "save-deny"));
+            if (manager.ReadValue(created) != sample ||
+                (await Write("next", "save-missing-login")).GetProperty("state").GetString() != "updated" ||
+                (await Write("next", "save-update")).GetProperty("state").GetString() != "unchanged" ||
+                manager.ReadValue(created) != "next" || manager.History(created).Length != 1)
+                throw new Exception("Browser password update or history");
+            tray.IsChecked = false;
+            Console.WriteLine("PASS: locked tray, save, decline, update, unchanged password and history");
             foreach (var client in new[] { host, other })
             {
                 client.StandardInput.Close();

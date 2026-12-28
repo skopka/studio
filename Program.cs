@@ -130,6 +130,7 @@ internal sealed partial class StudioWindow : Window
             {
                 e.Cancel = true;
                 maskConfigurationValues?.Invoke();
+                hiddenInTray = true;
                 Hide();
                 return;
             }

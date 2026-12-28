@@ -1,13 +1,32 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Avalonia.Controls;
 using Avalonia.Layout;
 
 namespace Skopka.Studio;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record BrowserSave([property: JsonPropertyName("login")] string Login,
+    [property: JsonPropertyName("password")] string Password)
+{
+    internal bool Valid => Login is { Length: <= 256 } && !Login.Any(char.IsControl) &&
+        Password is { Length: > 0 and <= 768 } && !Password.Any(char.IsControl);
+    public override string ToString() => "[browser save]";
+}
+
 internal static class BrowserSite
 {
+    internal static byte[] Result(string state)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(new { state });
+        var reply = new byte[4 + data.Length];
+        BitConverter.TryWriteBytes(reply, data.Length);
+        data.CopyTo(reply, 4);
+        return reply;
+    }
+
     internal const int MaxListBytes = 900 * 1024;
     // The browser supplies a serialized origin, never a page URL or a domain suffix.
     internal static bool IsOrigin(string? value) =>
@@ -45,7 +64,7 @@ internal sealed record BrowserAccount(SecretTitle Title, string Login, DateOnly?
 internal sealed partial class Vault
 {
     // Scan the encrypted vault once. Only matching account metadata leaves this projection.
-    internal BrowserAccount[] BrowserAccounts(string origin) => Read(root =>
+    internal BrowserAccount[] BrowserAccounts(string origin, bool includeEmpty = false) => Read(root =>
     {
         var matches = new List<BrowserAccount>();
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -55,7 +74,7 @@ internal sealed partial class Vault
         {
             var title = entry.GetProperty("Title");
             if (title.GetProperty("Kind").GetInt32() != (int)SecretKind.Login ||
-                entry.GetProperty("Value").ValueEquals("")) continue;
+                !includeEmpty && entry.GetProperty("Value").ValueEquals("")) continue;
             var details = entry.GetProperty("Details");
             if (!details.TryGetProperty("Service", out var service) || service.GetString() is not string url ||
                 BrowserSite.Origin(url) != origin) continue;
@@ -173,10 +192,90 @@ internal sealed partial class SecretManager
     internal BrowserAccount[] BrowserAccounts(string origin) =>
         IsOpen && BrowserSite.IsOrigin(origin) ? Session.BrowserAccounts(origin) : [];
     internal object BrowserRevision => Session.Revision;
+
+    internal BrowserAccount[] SaveCandidates(string origin, string login) =>
+        Session.BrowserAccounts(origin, includeEmpty: true).Where(a => a.Login == login).ToArray();
+
+    internal string SaveBrowserPassword(string origin, BrowserSave entry, Guid? id, string name, string project)
+    {
+        if (id is Guid selected)
+        {
+            if (!SaveCandidates(origin, entry.Login).Any(a => a.Title.Id == selected)) return "denied";
+            var current = Session.Library.Secrets.Single(e => e.Title.Id == selected);
+            if (current.Value == entry.Password) return "unchanged";
+            SaveEntry(current with { Value = entry.Password }, Related(selected));
+        }
+        else
+        {
+            var title = new SecretTitle(Guid.Empty, project, name, SecretKind.Login);
+            SaveEntry(new ProjectSecret(title, entry.Password)
+                { Details = new SecretDetails { Login = entry.Login, Service = origin } }, []);
+        }
+        foreach (var key in browserGrants.Keys.Where(k => k.Origin == origin).ToArray()) browserGrants.Remove(key);
+        foreach (var key in accountGrants.Keys.Where(k => k.Origin == origin).ToArray()) accountGrants.Remove(key);
+        return id.HasValue ? "updated" : "saved";
+    }
 }
 
 internal sealed partial class StudioWindow
 {
+    private async Task<byte[]?> ConfirmBrowserSave(string source, ApiTarget target, Func<bool> cancelled)
+    {
+        if (PendingEdits().Form) return BrowserSite.Result("busy");
+        var revision = manager.BrowserRevision;
+        var entry = target.Entry!;
+        var origin = target.Origin!;
+        bool Available() => !cancelled() && manager.IsOpen && revision == manager.BrowserRevision && !PendingEdits().Form;
+        BringStudioForward();
+        if (entry.Login.Length == 0)
+        {
+            var login = new TextBox { MaxLength = 256 };
+            var prompt = new StackPanel { Spacing = 12, Children = {
+                Label(origin, 19), Label(Ui.Text("Сайт не указал логин. Введите его или оставьте поле пустым.")),
+                Labeled(Ui.Text("Логин"), login) } };
+            if (!await ConfirmAction(source, prompt, "Далее", "Отклонить") || !Available()) return null;
+            entry = entry with { Login = login.Text ?? "" };
+            if (!entry.Valid) return null;
+        }
+        var matches = manager.SaveCandidates(origin, entry.Login);
+        bool update = matches.Length > 0;
+        var project = manager.NewEntryProject;
+        var name = new TextBox { Text = entry.Login.Length == 0 ? origin[8..] : $"{origin[8..]} · {entry.Login}" };
+        var picker = new ComboBox { ItemsSource = matches, SelectedIndex = matches.Length == 1 ? 0 : -1,
+            HorizontalAlignment = HorizontalAlignment.Stretch };
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(Label(Ui.Text(update ? "Обновить пароль из браузера?" : "Сохранить пароль из браузера?"), 16));
+        panel.Children.Add(Label(origin, 19));
+        panel.Children.Add(Label($"{Ui.Text("Логин")} · {(entry.Login.Length == 0 ? "—" : entry.Login)}"));
+        if (update)
+        {
+            if (matches.Length == 1) panel.Children.Add(Label(matches[0].Title.ToString()));
+            else panel.Children.Add(Labeled(Ui.Text("Выберите запись"), picker));
+            var accountId = Label("", 13);
+            void ShowId() => accountId.Text = picker.SelectedItem is BrowserAccount a ? $"ID {a.Title.Id}" : "";
+            picker.SelectionChanged += (_, _) => ShowId();
+            ShowId();
+            panel.Children.Add(accountId);
+        }
+        else
+        {
+            panel.Children.Add(Label(project.Length == 0 ? Ui.Text("Без проекта") : project));
+            panel.Children.Add(Labeled(Ui.Text("Название"), name));
+        }
+        var content = new ScrollViewer { Content = panel, MaxHeight = Math.Clamp(Bounds.Height - 190, 260, 540) };
+        if (!await ConfirmAction(source, content, update ? "Обновить пароль" : "Сохранить", "Отклонить") ||
+            !Available()) return null;
+        var selected = picker.SelectedItem as BrowserAccount;
+        if (update && selected == null) return null;
+        var state = manager.SaveBrowserPassword(origin, entry, selected?.Title.Id, name.Text ?? "", project);
+        if (state is "updated" or "saved")
+        {
+            if (section == secretsNav) Container();
+            else RefreshProjects();
+        }
+        return BrowserSite.Result(state);
+    }
+
     private async Task<(BrowserAccount[] Accounts, bool Remember)> ChooseBrowserAccount(
         LocalApiPeer peer, string source, string origin, bool list)
     {
@@ -226,8 +325,7 @@ internal sealed partial class StudioWindow
         body.Children.Add(explanation);
         body.Children.Add(Label(Ui.Text("Сверьте адрес с открытой вкладкой. Сайт получит доступ к заполненным полям."), 14));
         body.Children.Add(Label($"{peer.Image}\nPID {peer.Pid}", 13));
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
+        BringStudioForward();
         var content = new ScrollViewer { Content = body, MaxHeight = Math.Clamp(Bounds.Height - 190, 260, 540) };
         if (!await ConfirmAction(source, content, "Разрешить", "Отклонить") ||
             picker.SelectedItem is not BrowserAccount selected) return ([], false);

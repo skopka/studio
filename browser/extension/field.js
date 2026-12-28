@@ -56,6 +56,100 @@
     return { password, username, form, ready };
   }
 
+  // Only explicitly marked new-password inputs are eligible for generation.
+  // Never include a current-password field when a site asks to change a password.
+  function passwordFields(anchor) {
+    const inputs = Array.from(document.querySelectorAll("input")).filter(visible);
+    const passwords = inputs.filter(input => input.type === "password");
+    const fresh = passwords.filter(input => autocomplete(input, "new-password"));
+    if (!fresh.length) {
+      const login = find(true);
+      if (!login || (anchor && anchor !== login.password)) return null;
+      return { ...login, targets: [login.password], registration: false };
+    }
+    const form = fresh[0].form;
+    if (fresh.length > 2 || (anchor && !fresh.includes(anchor)) || !safeDestination(form) ||
+        passwords.some(input => input.form !== form || autocomplete(input, "one-time-code") ||
+          autocomplete(input, "new-password") === autocomplete(input, "current-password")) ||
+        passwords.length > fresh.length + 1 || !fresh.every(unobstructed)) return null;
+    const names = inputs.filter(input => input.form === form && ["text", "email", "tel"].includes(input.type) &&
+      !autocomplete(input, "one-time-code"));
+    const marked = names.filter(input => autocomplete(input, "username") || input.type === "email");
+    const username = marked.length === 1 ? marked[0] : names.length === 1 ? names[0] : null;
+    if (username && !unobstructed(username)) return null;
+    return { password: anchor || fresh[0], targets: fresh, username, form, registration: true };
+  }
+
+  function generate(length) {
+    const sets = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%&*+-_?"];
+    const all = sets.join("");
+    const bytes = new Uint8Array(128);
+    let offset = bytes.length;
+    function index(limit) {
+      let n;
+      do {
+        if (offset === bytes.length) { crypto.getRandomValues(bytes); offset = 0; }
+        n = bytes[offset++];
+      } while (n >= 256 - 256 % limit);
+      return n % limit;
+    }
+    const chars = sets.map(set => set[index(set.length)]);
+    while (chars.length < length) chars.push(all[index(all.length)]);
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = index(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    bytes.fill(0);
+    return chars.join("");
+  }
+
+  function passwordAction(id, requestId, choice) {
+    const state = globalThis.skopkaForm;
+    const anchor = id ? icon?.input : null;
+    if (id && (!anchor || icon.id !== id || !icon.host.isConnected)) return "changed";
+    const found = passwordFields(anchor);
+    if (!found) return "form";
+    const { password, username, form, registration, targets } = found;
+    const empty = targets.every(input => !input.value);
+    if (empty && !registration) return "form";
+    const key = empty ? "offerGenerate" : "offerSave";
+    if (!choice) {
+      state?.close?.();
+      globalThis.skopkaForm = { requestId, key, password: new WeakRef(password),
+        targets: targets.map(input => new WeakRef(input)), login: username && new WeakRef(username),
+        form: form && new WeakRef(form) };
+      return key;
+    }
+    if (state?.requestId !== requestId || state.key !== key || state.password.deref() !== password ||
+        (state.login && state.login.deref()) !== username || (state.form && state.form.deref()) !== form ||
+        state.targets.length !== targets.length || targets.some((input, i) => state.targets[i].deref() !== input))
+      return "changed";
+    delete globalThis.skopkaForm;
+    if (!empty) {
+      if (targets.some(input => input.value !== password.value)) return "mismatch";
+      const login = username?.value ?? "";
+      if (login.length > 256 || password.value.length > 768 ||
+          /[\x00-\x1f\x7f-\x9f]/.test(login + password.value)) return "invalidEntry";
+      return { login, password: password.value };
+    }
+    const length = choice.length;
+    if (![16, 20, 24, 32].includes(length) ||
+        targets.some(input => input.maxLength >= 0 && input.maxLength < length || input.minLength > length))
+      return "lengthError";
+    const value = generate(length);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    for (const input of targets) {
+      const current = passwordFields(password);
+      if (!current || current.form !== form || !current.registration || input.value ||
+          current.targets.length !== targets.length || targets.some((item, i) => item !== current.targets[i]))
+        return "changed";
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return targets.every(input => input.isConnected && input.value === value) ? "generated" : "changed";
+  }
+
   const lifetime = new AbortController();
   const events = { capture: true, signal: lifetime.signal };
   let icon;
@@ -68,16 +162,17 @@
 
   function show(input) {
     if (document.visibilityState !== "visible" || !(input instanceof HTMLInputElement) ||
-        !["text", "email", "tel"].includes(input.type) || document.activeElement !== input) return;
-    const fields = find(true);
-    if (!fields || fields.username !== input) return;
+        !["text", "email", "tel", "password"].includes(input.type) || document.activeElement !== input) return;
+    const tools = input.type === "password";
+    const fields = tools ? passwordFields(input) : find(true);
+    if (!fields || (!tools && fields.username !== input)) return;
     if (icon?.input === input && icon.host.isConnected) return;
     hide();
     const host = document.createElement("div");
     const shadow = host.attachShadow({ mode: "closed" });
     const button = document.createElement("button");
     button.type = "button";
-    button.title = chrome.i18n.getMessage("openAccounts");
+    button.title = chrome.i18n.getMessage(!tools ? "openAccounts" : fields.registration ? "passwordTools" : "saveLogin");
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-haspopup", "dialog");
     const image = document.createElement("img");
@@ -114,7 +209,7 @@
         globalThis.skopkaForm.close();
         return;
       }
-      if (find(true)?.username !== input) return;
+      if (tools ? !passwordFields(input) : find(true)?.username !== input) return;
       const pos = place();
       if (!pos) return;
       const rect = button.getBoundingClientRect();
@@ -126,7 +221,8 @@
             return css.visibility !== "visible" || css.opacity !== "1" || css.filter !== "none" ||
               css.transform !== "none" || css.clipPath !== "none";
           })) return;
-      chrome.runtime.sendMessage({ type: "openAccounts", id }).catch(hide);
+      const passwordTools = tools && (fields.registration || !!input.value);
+      chrome.runtime.sendMessage({ type: passwordTools ? "passwordTools" : "openAccounts", id }).catch(hide);
     }
 
     button.addEventListener("mousedown", event => event.preventDefault());
@@ -159,7 +255,7 @@
   window.addEventListener("focusin", focus, events);
   window.addEventListener("click", focus, events);
   globalThis.skopkaFields = {
-    root: document.documentElement, find, visible, unobstructed,
+    root: document.documentElement, find, visible, unobstructed, passwordAction,
     matches: (id, input) => icon?.id === id && icon.input === input && icon.host.isConnected,
     isIcon: node => node === icon?.host,
     dispose: () => { hide(); lifetime.abort(); }

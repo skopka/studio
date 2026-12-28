@@ -3,7 +3,7 @@
   "name": "Skopka Studio",
   "description": "__MSG_description__",
   "default_locale": "en",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "incognito": "split",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxcu1RowhBmsMUNpdleaZf0FRM76ILiUqXX/7VkHvEl+VnNCs/G1Qr/Frt6mJjBkMnVfRBNi4DsCQpgNmd4i0q1Hx2TUHojB3311IJkucNZo8IOxune3rFZrKwwRHRYJ+KN0SG7AQQCKqtaDujeU4RC7B0uUzjk4R6H1FmaYSBvrnc96TuTQ0EdjmmO4UYE5LcRbKMaU7nzjC5Mzx1i51YRvFM0sYUyeqh+He6jh9YvE6RUmv6s/l8P9OQPn4kfZndFb2u0sAwt55l9EP11h/TryO2uXHtBaRK9/OFY2SaCB9KCoAGwVjJxmELNzOEYXk9QOGJNIOJMvADc5DzwIFDQIDAQAB",

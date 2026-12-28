@@ -156,6 +156,12 @@ internal static class Ui
         "Введите название и значение." => "Enter a name and a value.",
         "Укажите название и хотя бы одно поле — логин, пароль или URL." => "Enter a name and at least one of the following fields — login, password or URL.",
         "Без проекта" => "No project",
+        "Обновить пароль из браузера?" => "Update the password from the browser?",
+        "Сохранить пароль из браузера?" => "Save the password from the browser?",
+        "Обновить пароль" => "Update password",
+        "Сайт не указал логин. Введите его или оставьте поле пустым." => "No username was found. Enter one or leave the field blank.",
+        "В трее автоподстановка работает до блокировки. Для сохранения нажмите значок в поле пароля и подтвердите действие в Studio." =>
+            "Autofill works in the tray until Studio locks. To save, click the password field icon and confirm in Studio.",
         "Это название используется системным фильтром." => "This name is reserved for a system filter.",
         "Введите строку, число или логическое значение в формате JSON." => "Enter a JSON string, number, or boolean.",
         "Ввести мастер-пароль" => "Enter master password",

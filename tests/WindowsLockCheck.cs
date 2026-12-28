@@ -29,8 +29,11 @@ public sealed class WindowsLockCheck : Application
             KeyFilePicker = (_, _) => Task.FromResult(keyPath)
         };
         desktop.MainWindow = window;
+        bool started = false;
         window.Opened += (_, _) => Dispatcher.UIThread.Post(async () =>
         {
+            if (started) return;
+            started = true;
             try
             {
                 if (desktop.Args?.Contains("--windows-tray") == true)

@@ -6,10 +6,12 @@ namespace Skopka.Studio;
 internal sealed partial class StudioWindow
 {
     private TrayIcon? trayIcon;
+    private bool hiddenInTray;
     private string TrayPreference => Path.Combine(preferences, "close-to-tray.txt");
 
     private void InitializeTray()
     {
+        Opened += (_, _) => hiddenInTray = false;
         Closed += (_, _) => DisableTray();
         sidebarLanguage.Add(() => { if (trayIcon != null) trayIcon.Menu = TrayMenu(); });
         try
@@ -66,6 +68,7 @@ internal sealed partial class StudioWindow
 
     private void DisableTray()
     {
+        hiddenInTray = false;
         trayIcon?.Dispose();
         trayIcon = null;
     }

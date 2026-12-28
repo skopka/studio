@@ -384,13 +384,17 @@ internal sealed partial class StudioWindow
     {
         bool Cancelled() => token.IsCancellationRequested || pendingSystemLock || localApi == null ||
             !query.Valid || !permissions.Contains(PasswordRequest.Permission(query.Field));
-        if (Cancelled() || busy || pinDialog != null || !manager.Exists || !IsVisible) return null;
+        if (Cancelled() || !IsVisible && !(hiddenInTray && query.Field == ApiField.Browser)) return null;
         if (query.Field == ApiField.Browser)
         {
             if (!OperatingSystem.IsWindows() ||
                 !string.Equals(peer.Image, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return null;
             // A page load must never unlock the vault, bring Studio forward or open a consent dialog.
             var target = query.Target!;
+            if (target.Kind == "browserStatus")
+                return BrowserSite.Result(busy || pinDialog != null ? "busy" : !manager.Exists ? "empty" :
+                    manager.IsOpen ? "ready" : "locked");
+            if (busy || pinDialog != null || !manager.Exists) return null;
             if (target.Kind == "browserSelect")
                 return manager.IsOpen ? manager.SelectBrowserAccount(peer, target) : null;
             if (target.Automatic == true)
@@ -401,6 +405,7 @@ internal sealed partial class StudioWindow
                     : manager.AutomaticBrowserReply(peer, target.Origin!);
             }
         }
+        else if (busy || pinDialog != null || !manager.Exists) return null;
         byte[]? reply = null;
         var source = $"{Ui.Text("Запрос через локальный API")} · PID {peer.Pid}";
         await RunAction(async () =>
@@ -414,8 +419,7 @@ internal sealed partial class StudioWindow
             {
                 if (!manager.IsOpen)
                 {
-                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                    Activate();
+                    BringStudioForward();
                     if (manager.CanResumeVault) await UnlockWithPin(source);
                     else await OpenContainer(source);
                 }
@@ -423,6 +427,11 @@ internal sealed partial class StudioWindow
                 // Browser approvals never inherit or create project grants.
                 if (query.Field == ApiField.Browser)
                 {
+                    if (query.Target!.Kind == "browserSave")
+                    {
+                        reply = await ConfirmBrowserSave(source, query.Target, Cancelled);
+                        return;
+                    }
                     var revision = manager.BrowserRevision;
                     var origin = query.Target!.Origin!;
                     bool list = query.Target.Kind == "browserAccounts";

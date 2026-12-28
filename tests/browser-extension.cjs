@@ -27,9 +27,10 @@ async function check(build, tmp) {
   const origin = "https://login.example.test";
   manifest.host_permissions = [origin + "/*"];
   await fs.writeFile(file, JSON.stringify(manifest));
-  if (process.argv.includes("--native-session")) {
+  if (!process.argv.includes("--native-offline")) {
     // The test runner registers a unique temporary host for Skopka.Smoke.exe.
-    const name = process.env.STUDIO_TEST_BROWSER_HOST;
+    const name = process.argv.includes("--native-session") ? process.env.STUDIO_TEST_BROWSER_HOST :
+      "ru.skopka.studio.test_" + crypto.randomBytes(16).toString("hex");
     assert.match(name, /^ru\.skopka\.studio\.test_[a-f0-9]{32}$/);
     const worker = path.join(folder, "worker.js");
     const source = await fs.readFile(worker, "utf8");
@@ -72,8 +73,7 @@ async function check(build, tmp) {
     const form = '<form><input type="text" autocomplete="username">' + password + '</form>';
     const vertical = '<style>input{display:block;width:320px;height:40px;margin-bottom:24px}</style>' + form;
     await context.route(origin + "/field", route => route.fulfill({ contentType: "text/html", body: vertical }));
-    async function icon(target = page) {
-      const input = target.locator("input").first();
+    async function icon(target = page, input = target.locator("input").first()) {
       await input.click();
       const box = await input.boundingBox();
       const x = box.x + box.width - 14;
@@ -108,12 +108,31 @@ async function check(build, tmp) {
       }))) + " " + target.frames().map(f => f.url()));
     }
     if (!process.argv.includes("--native-session")) {
+      await worker.evaluate(async () => {
+        await checking?.catch(() => {});
+        const send = chrome.runtime.sendNativeMessage;
+        try {
+          for (const state of ["ready", "locked", "offline"]) {
+            chrome.runtime.sendNativeMessage = async (_, data) => {
+              if (JSON.stringify(data) !== '{"action":"status"}') throw Error("Status payload");
+              return { state };
+            };
+            await refreshStudio(true);
+            if (await chrome.action.getTitle({}) !== chrome.i18n.getMessage(state)) throw Error("Status label");
+          }
+        } finally { chrome.runtime.sendNativeMessage = send; }
+        refreshStudio = async () => {};
+      });
       await worker.evaluate(() => {
         globalThis.attempts = 0;
         requestCredential = async () => ({ error: ++attempts === 1 ? "offline" : "denied" });
       });
       await page.goto(origin + "/field");
       const login = page.locator("input").first();
+      await icon(page, page.locator("input").last());
+      const emptyPassword = await notice();
+      await emptyPassword.locator("#close").click();
+      await idle();
       await login.click();
       assert.equal(await worker.evaluate(() => attempts), 0);
       assert.equal(page.frames().length, 1);
@@ -218,6 +237,16 @@ async function check(build, tmp) {
       await fresh.locator(".account").first().click();
       await next.waitForFunction(() => document.querySelector("input[type=password]").value === "one", null, { timeout: 3500 });
       assert.equal(await next.locator("input").first().inputValue(), "first");
+      await idle();
+      await worker.evaluate(async () => {
+        await refreshStudio(true);
+        if (studioState !== "ready") throw new Error("Missing ready status in tray");
+      });
+      await next.locator("input").last().fill("test-change");
+      await icon(next, next.locator("input").last());
+      await (await notice(next)).locator(".notice button").click();
+      await idle();
+      assert.equal(await next.locator("input").last().inputValue(), "test-change");
       console.log("PASS: automatic fills after one Studio approval in", process.argv.includes("--edge") ? "Edge" : "Chromium");
       return;
     }
@@ -305,6 +334,13 @@ async function check(build, tmp) {
     await page.setContent(form);
     const start = click(true);
     const picker = await menu();
+    await picker.locator("#search").fill("none");
+    assert.equal(await picker.locator("#empty").isVisible(), true);
+    await picker.locator("#search").fill("pRiVaTe");
+    assert.equal(await picker.locator(".account:visible b").textContent(), "second");
+    await picker.locator("#search").fill("FIRST");
+    assert.equal(await picker.locator(".account:visible b").textContent(), "first");
+    await picker.locator("#search").fill("");
     assert.equal(await page.evaluate(() => document.documentElement.innerHTML.includes("Private")), false);
     assert.equal(await picker.locator(".account span").last().textContent(), "<b>Private</b>");
     assert.equal(await picker.locator(".account span b").count(), 0);
@@ -327,7 +363,9 @@ async function check(build, tmp) {
     assert.equal(await page.locator("input").first().inputValue(), "first");
     assert.deepEqual(await worker.evaluate(() => chrome.storage.local.get(null)), { test: "2" });
     await page.locator("input").last().fill("manual");
-    assert.equal(await click(true), "form");
+    const cancelSave = click(true);
+    await (await notice()).locator("#close").click();
+    assert.equal(await cancelSave, "fill");
     assert.equal(await page.locator("input").last().inputValue(), "manual");
     await page.setContent(form);
     const canceled = click(true);
@@ -371,6 +409,47 @@ async function check(build, tmp) {
     assert.equal(await keyboard, "done");
     assert.equal(await page.locator("input").first().inputValue(), "first");
     await worker.evaluate(() => closeConnection(connection));
+
+    await worker.evaluate(() => {
+      globalThis.writes = 0;
+      requestCredential = async (site, automatic, selection) => {
+        if (site !== "https://login.example.test" || automatic || selection.action !== "save" ||
+            selection.entry.login !== "tester" || selection.entry.password !== "sample") throw Error("Save request");
+        writes++;
+        return { state: "saved" };
+      };
+    });
+    await page.goto(origin + "/field");
+    await page.locator("input").first().fill("tester");
+    await page.locator("input").last().fill("sample");
+    await icon(page, page.locator("input").last());
+    const save = await notice();
+    await save.evaluate(() => document.querySelector(".notice button").click());
+    assert.equal(await worker.evaluate(() => writes), 0);
+    await save.locator(".notice button").click();
+    await idle();
+    assert.equal(await worker.evaluate(() => writes), 1);
+    const signup = vertical.replace(password, '<input type="password" autocomplete="new-password">'.repeat(2));
+    await context.route(origin + "/signup", route => route.fulfill({ contentType: "text/html", body: signup }));
+    await page.goto(origin + "/signup");
+    await icon(page, page.locator("input").nth(1));
+    const generator = await notice();
+    await generator.locator("select").selectOption("24");
+    await generator.locator(".notice button").click();
+    await idle();
+    assert.equal(await page.evaluate(() => {
+      const [a, b] = document.querySelectorAll("input[type=password]");
+      return a.value === b.value && a.value.length === 24 && [/[a-z]/, /[A-Z]/, /[0-9]/, /\W|_/].every(r => r.test(a.value));
+    }), true);
+    await page.locator("input").last().fill("different");
+    const mismatch = click(true);
+    await (await notice()).locator(".notice button").click();
+    assert.equal(await mismatch, "mismatch");
+    await page.setContent(signup.replace("<form>", '<form action="https://other.example.test">'));
+    assert.equal(await click(true), "form");
+    assert.equal(await worker.evaluate(() => writes), 1);
+    assert.deepEqual(await worker.evaluate(() => chrome.storage.local.get(null)), { test: "2" });
+    console.log("PASS: status, account search, explicit save, generator, mismatch and unsafe destination");
 
     for (const change of ["replace", "reload", "switch"]) {
       await page.setContent(form);

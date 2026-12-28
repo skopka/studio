@@ -17,16 +17,18 @@ internal static class BrowserHost
     internal const string Extension = "chrome-extension://ldedgokhgkeenpahdcgcomghedpioefi/";
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record FillRequest(string origin, bool automatic = false, string? action = null,
-        Guid? id = null, Guid? ticket = null)
+    private sealed record FillRequest(string? origin, bool automatic = false, string? action = null,
+        Guid? id = null, Guid? ticket = null, BrowserSave? entry = null)
     {
         internal ApiTarget Target => new(action switch
         {
             null => "browser",
             "accounts" => "browserAccounts",
             "select" => "browserSelect",
+            "status" => "browserStatus",
+            "save" => "browserSave",
             _ => throw new InvalidDataException()
-        }, Id: id, Origin: origin, Automatic: automatic, Ticket: ticket);
+        }, Id: id, Origin: origin, Automatic: automatic, Ticket: ticket, Entry: entry);
     }
 
     [DllImport("kernel32.dll")]
@@ -60,6 +62,7 @@ internal static class BrowserHost
                 var pipe = Connect(studio, self.SessionId);
                 if (pipe == null) continue;
                 using (pipe) Exchange(pipe, output, session, request);
+                request = null; // Do not retain a save request while the browser is idle.
 
                 // Exit with the verified Studio process, even when the browser is idle.
                 var exited = studio.WaitForExitAsync();
@@ -72,6 +75,7 @@ internal static class BrowserHost
                     using var next = Connect(studio, self.SessionId);
                     if (next == null) break;
                     Exchange(next, output, session, request);
+                    request = null;
                 }
                 break;
             }
@@ -87,12 +91,14 @@ internal static class BrowserHost
         if (read == 0) return null;
         input.ReadExactly(header[read..]);
         int length = BitConverter.ToInt32(header);
-        if (length is < 2 or > 1024) throw new InvalidDataException();
+        if (length is < 2 or > 8192) throw new InvalidDataException();
         var data = new byte[length];
-        input.ReadExactly(data);
-        var request = JsonSerializer.Deserialize<FillRequest>(data);
-        if (!BrowserSite.IsOrigin(request?.origin)) throw new InvalidDataException();
-        return request;
+        try
+        {
+            input.ReadExactly(data);
+            return JsonSerializer.Deserialize<FillRequest>(data) ?? throw new InvalidDataException();
+        }
+        finally { CryptographicOperations.ZeroMemory(data); }
     }
 
     private static NamedPipeClientStream? Connect(Process process, int session)
@@ -126,7 +132,13 @@ internal static class BrowserHost
     {
         var query = new PasswordRequest(session, null, null, null, false, request.Target);
         if (!query.Valid) throw new InvalidDataException();
-        WriteFrame(pipe, JsonSerializer.SerializeToUtf8Bytes(query));
+        var payload = JsonSerializer.SerializeToUtf8Bytes(query);
+        try
+        {
+            if (payload.Length > 8192) throw new InvalidDataException();
+            WriteFrame(pipe, payload);
+        }
+        finally { CryptographicOperations.ZeroMemory(payload); }
         Span<byte> header = stackalloc byte[4];
         pipe.ReadExactly(header);
         int size = BitConverter.ToInt32(header);
@@ -135,7 +147,7 @@ internal static class BrowserHost
             WriteFrame(output, """{"error":"denied"}"""u8);
             return;
         }
-        if (request.action == "accounts")
+        if (request.action is "accounts" or "status" or "save")
         {
             if (size is < 2 or > BrowserSite.MaxListBytes) throw new InvalidDataException();
             var list = new byte[size];
