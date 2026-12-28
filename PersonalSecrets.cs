@@ -882,9 +882,10 @@ internal sealed partial class StudioWindow
 
     private IEnumerable<EntryField> EntryFields(SecretTitle title) =>
         EntryFields(title, manager.Details(title.Id), title.Kind != SecretKind.Login || manager.HasValue(title.Id, SecretField.Value),
-            manager.HasValue(title.Id, SecretField.Passphrase), manager.HasValue(title.Id, SecretField.PrivateNote));
+            manager.HasValue(title.Id, SecretField.Passphrase), manager.HasValue(title.Id, SecretField.PrivateNote),
+            title.Kind == SecretKind.Login && manager.HasValue(title.Id, SecretField.TotpKey));
 
-    private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool hasValue, bool phrase, bool note)
+    private static IEnumerable<EntryField> EntryFields(SecretTitle title, SecretDetails info, bool hasValue, bool phrase, bool note, bool otp)
     {
         bool credential = title.Kind is SecretKind.Login or SecretKind.Token;
         if (info.Login.Length > 0) yield return new(Ui.Text("Логин"), info.Login,
@@ -893,6 +894,7 @@ internal sealed partial class StudioWindow
         if (info.PublicKey.Length > 0) yield return new(Ui.Text("Публичный ключ"), info.PublicKey);
         else if (title.Kind is SecretKind.Ssh or SecretKind.Age) yield return new(Ui.Text("Публичный ключ"), null);
         if (hasValue) yield return new(ValueName(title.Kind), null, SecretField.Value, credential ? ShortcutName(Key.C) : null);
+        if (otp) yield return new(Ui.Text("Код OTP"), null, SecretField.TotpKey);
         if (phrase)
             yield return new(Ui.Text("Парольная фраза"), null, SecretField.Passphrase);
         if (info.Service.Length > 0) yield return new(Ui.Text("Сервис / URL"), info.Service,
@@ -908,6 +910,11 @@ internal sealed partial class StudioWindow
     private async Task CopyField(SecretTitle title, EntryField field, Guid? revision = null)
     {
         if (!manager.IsOpen || pendingSystemLock) return;
+        if (field.Protected == SecretField.TotpKey)
+        {
+            await CopyText(manager.OtpCode(title.Id, revision, Totp.At(DateTimeOffset.UtcNow).Counter));
+            return;
+        }
         var value = field.Protected is SecretField key ? ReadField(title.Id, key, revision) : field.Text!;
         await CopyText(value, suggestBase64: true);
     }
@@ -1062,7 +1069,9 @@ internal sealed partial class StudioWindow
         buttons.Spacing = 2;
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
         buttons.VerticalAlignment = VerticalAlignment.Center;
-        if (field.Protected is SecretField key)
+        if (field.Protected == SecretField.TotpKey)
+            AddOtpTimer(value, buttons, title.Id, revision);
+        else if (field.Protected is SecretField key)
         {
             bool revealed = false;
             var show = SecretIcon(EyePath, Ui.Text("Показать") + " · " + field.Name);
@@ -1089,7 +1098,7 @@ internal sealed partial class StudioWindow
                 () => manager.ReadValue(title.Id, SecretField.Passphrase)));
             if (field.Text == null && !field.Protected.HasValue) value.Watermark = Ui.Text("Будет получен при сохранении");
         }
-        foreach (Button button in buttons.Children) button.Width = button.Height = 30;
+        foreach (var button in buttons.Children.OfType<Button>()) button.Width = button.Height = 30;
         buttons.Margin = new Thickness(0, 0, 3, 0);
         value.InnerRightContent = buttons;
         panel.Children.Add(Pair(caption, value, "136,*"));

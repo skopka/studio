@@ -27,14 +27,26 @@ def package(tag):
         if not name.endswith(".png"):
             files[name] = files[name].replace(b"\r\n", b"\n")
     manifest = json.loads(files["manifest.json"])
-    version = manifest["version"]
-    if manifest["manifest_version"] != 3 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise SystemExit("Expected Manifest V3 and a numeric X.Y.Z version")
+    version = manifest.get("version_name", manifest["version"])
+    # Chromium compares numeric components. Keep the beta label in release tags and downloads.
+    numeric = version.replace("-beta.", ".")
+    if (manifest["manifest_version"] != 3 or
+            not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?", version) or
+            manifest["version"] != numeric or
+            any(int(part) > 65535 or str(int(part)) != part for part in numeric.split("."))):
+        raise SystemExit("Expected Manifest V3 and matching numeric and release versions")
     if tag and tag != f"browser-v{version}":
         raise SystemExit(f"Tag {tag!r} does not match browser-v{version}")
     en, ru = (json.loads(files[f"_locales/{lang}/messages.json"]) for lang in ("en", "ru"))
     if en.keys() != ru.keys() or any(not item["message"] for data in (en, ru) for item in data.values()):
         raise SystemExit("Incomplete browser translations")
+    minimum = (ROOT / "browser/minimum-studio.txt").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?", minimum):
+        raise SystemExit("Invalid minimum Studio version")
+    for locale in (en, ru):
+        description = locale["description"]["message"]
+        if f"Skopka Studio {minimum} " not in description or len(description) > 132:
+            raise SystemExit(f"Check the extension description and minimum Studio version {minimum}")
     key = base64.b64decode(manifest["key"], validate=True)
     hex_id = hashlib.sha256(key).hexdigest()[:32]
     extension_id = "".join(chr(ord("a") + int(c, 16)) for c in hex_id)
@@ -57,10 +69,10 @@ def package(tag):
             raise SystemExit("Invalid extension archive")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
-    print(f"{archive.name}  SHA-256 {digest}")
+    print(f"{archive.name}  SHA-256 {digest}  Minimum Studio for Windows {minimum}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="Require a matching browser-vX.Y.Z tag")
+    parser.add_argument("--tag", help="Require a matching browser-vX.Y.Z or browser-vX.Y.Z-beta.N tag")
     package(parser.parse_args().tag)

@@ -140,6 +140,48 @@
   <Style Selector="TextBlock.secondary">
     <Setter Property="Foreground" Value="{DynamicResource StudioMuted}" />
   </Style>
+  <Style Selector="ListBox.helpMenu ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="ListBox.helpMenu ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RecordHover}" />
+  </Style>
+  <Style Selector="ListBox.helpMenu ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Tint}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentInk}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <!-- Leave the native track and drag target intact. Only the rounded grip changes on hover. -->
+  <Style Selector="ScrollViewer.helpPane, ListBox.helpMenu /template/ ScrollViewer">
+    <Setter Property="AllowAutoHide" Value="False" />
+    <Style Selector="^ /template/ ScrollBar:vertical">
+      <Style Selector="^ /template/ Rectangle#TrackRect">
+        <Setter Property="Opacity" Value="0" />
+      </Style>
+      <Style Selector="^ /template/ RepeatButton#PART_LineUpButton, ^ /template/ RepeatButton#PART_LineDownButton">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+      <Style Selector="^ /template/ Thumb">
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Panel Background="Transparent">
+              <Border Name="HelpGrip" CornerRadius="5" Margin="0,2" />
+            </Panel>
+          </ControlTemplate>
+        </Setter>
+        <Style Selector="^ /template/ Border#HelpGrip">
+          <Setter Property="Width" Value="5" />
+          <Setter Property="Background" Value="{DynamicResource StudioMuted}" />
+          <Setter Property="Opacity" Value="0.55" />
+        </Style>
+      </Style>
+      <Style Selector="^:pointerover /template/ Thumb /template/ Border#HelpGrip, ^ /template/ Thumb:pressed /template/ Border#HelpGrip">
+        <Setter Property="Width" Value="8" />
+        <Setter Property="Background" Value="{DynamicResource AccentInk}" />
+        <Setter Property="Opacity" Value="0.85" />
+      </Style>
+    </Style>
+  </Style>
   <Style Selector="TextBlock.error">
     <Setter Property="Foreground" Value="{DynamicResource ErrorInk}" />
   </Style>

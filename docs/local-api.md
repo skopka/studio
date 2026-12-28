@@ -34,7 +34,7 @@ password = studio.sops_secret(project="Production", file="Kubernetes", path="dat
 
 Python возвращает обычные строки. Не выводите секреты на экран, не записывайте в журнал и не передавайте через аргументы командной строки. Выключение API не удаляет уже полученные копии из памяти клиента.
 
-Для Windows также доступен [модуль PowerShell](../scripts/Skopka.Studio.psm1). Примеры команд есть в [README](../README.md#powershell-в-windows).
+Для Windows также доступен [модуль PowerShell](../scripts/Skopka.Studio.psm1). Примеры команд есть в [README](../README.ru.md#powershell-в-windows).
 
 ## Что именно разрешается
 

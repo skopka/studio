@@ -10,11 +10,13 @@ internal sealed partial class StudioWindow
     private bool pendingSystemLock;
     private nint notificationWindow;
 
+    private bool promptOnStartup = true;
     private bool promptOnReturn;
     private bool sessionAway;
     private bool unlockRequested;
     private bool promptingOnReturn;
     private string UnlockPromptPath => Path.Combine(preferences, "prompt-on-return.txt");
+    private string StartupPromptPath => Path.Combine(preferences, "prompt-on-startup.txt");
 
     private int idleMinutes = 15;
     private long lastActivity;
@@ -30,8 +32,16 @@ internal sealed partial class StudioWindow
 
     private void WatchIdleTime()
     {
+        try { promptOnStartup = File.ReadAllText(StartupPromptPath).Trim() != "0"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         try { promptOnReturn = File.ReadAllText(UnlockPromptPath).Trim() == "1"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        OnFirstOpen((_, _) =>
+        {
+            if (!promptOnStartup || !manager.Exists || manager.IsOpen) return;
+            unlockRequested = true;
+            QueueUnlockPrompt();
+        });
         Activated += (_, _) => QueueUnlockPrompt();
         var path = Path.Combine(preferences, "idle-minutes.txt");
         try
@@ -86,30 +96,38 @@ internal sealed partial class StudioWindow
         return SettingRow(Ui.Text("Блокировка при бездействии"), button);
     }
 
-    private Control UnlockPromptSetting()
+    private Control UnlockPromptSetting(bool startup = false)
     {
-        var name = Ui.Text("Предлагать разблокировку при возвращении");
-        var toggle = new ToggleSwitch { IsChecked = promptOnReturn,
+        var name = startup ? Ui.Text("Предлагать разблокировать хранилище при запуске")
+            : Ui.Text("Предлагать разблокировку при возвращении");
+        bool Enabled() => startup ? promptOnStartup : promptOnReturn;
+        var toggle = new ToggleSwitch { IsChecked = Enabled(),
             OnContent = Ui.Text("Вкл."), OffContent = Ui.Text("Выкл.") };
         Avalonia.Automation.AutomationProperties.SetName(toggle, name);
         toggle.IsCheckedChanged += (_, _) =>
         {
             bool enabled = toggle.IsChecked == true;
-            if (enabled == promptOnReturn) return;
+            if (enabled == Enabled()) return;
             try
             {
                 Directory.CreateDirectory(preferences);
-                AtomicFile.WriteText(UnlockPromptPath, enabled ? "1" : "0");
-                promptOnReturn = enabled;
-                unlockRequested = false;
+                AtomicFile.WriteText(startup ? StartupPromptPath : UnlockPromptPath, enabled ? "1" : "0");
+                if (startup) promptOnStartup = enabled;
+                else
+                {
+                    promptOnReturn = enabled;
+                    unlockRequested = false;
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                toggle.IsChecked = promptOnReturn;
+                toggle.IsChecked = Enabled();
                 SetStatus(Ui.Text("Не удалось сохранить настройку разблокировки."), error: true);
             }
         };
-        return SettingRow(name, toggle, Ui.Text("После блокировки компьютера или бездействия Studio запросит PIN или мастер-пароль, если хранилище было открыто."));
+        return SettingRow(name, toggle, startup
+            ? Ui.Text("Запрос мастер-пароля можно пропустить. Хранилище останется заблокированным.")
+            : Ui.Text("После блокировки компьютера или бездействия Studio запросит PIN или мастер-пароль, если хранилище было открыто."));
     }
 
     private void QueueUnlockPrompt()
@@ -121,7 +139,7 @@ internal sealed partial class StudioWindow
             if (!unlockRequested || sessionAway || busy || pendingSystemLock || pinDialog != null ||
                 !IsVisible || !IsActive || WindowState == WindowState.Minimized) return;
             unlockRequested = false;
-            if (!promptOnReturn || manager.IsOpen || !manager.Exists) return;
+            if (manager.IsOpen || !manager.Exists) return;
             promptingOnReturn = true;
             try
             {

@@ -17,6 +17,7 @@ internal sealed partial class StudioWindow
     private Button? section;
     private const string HomeIcon = "M2,10 L12,2 L22,10 L20,12 L19,11 L19,22 L14,22 L14,15 L10,15 L10,22 L5,22 L5,11 L4,12 Z";
     private const string SecretsIcon = "M12 1 L22 5 V11 C22 17 17 21 12 23 C7 21 2 17 2 11 V5 Z M11 7 A2.7 2.7 0 0 0 10.8 12 L10 16 H14 L13.2 12 A2.7 2.7 0 0 0 11 7 Z";
+    private const string SettingsIcon = "M10,2 H14 L14.7,4.6 L16.4,5.4 L18.8,4.2 L21.6,7 L20.3,9.4 L21,11 L23,11.6 V15 L20.6,15.7 L19.7,17.2 L20.8,19.5 L18,22 L15.6,20.7 L14,21.3 L13.4,23 H10 L9.3,20.7 L7.7,20 L5.3,21 L2.7,18.3 L4,15.9 L3.3,14 L1,13.4 V10 L3.6,9.3 L4.3,7.6 L3.3,5.3 L6,2.7 L8.3,4 L9.6,3.6 Z M12,7.5 A5,5 0 1 0 12,17.5 A5,5 0 1 0 12,7.5 Z";
     private const string LockIcon = "M5,10 L7,10 L7,7 A5,5 0 0 1 17,7 L17,10 L19,10 L19,22 L5,22 Z M9,10 L15,10 L15,7 A3,3 0 0 0 9,7 Z M11,14 L11,18 L13,18 L13,14 Z";
 
     private void Paint(AvaloniaObject target, AvaloniaProperty property, string token) =>
@@ -56,7 +57,7 @@ internal sealed partial class StudioWindow
         });
         var brand = Row(logo, brandName, historyBack);
         DockPanel.SetDock(brand, Dock.Top); side.Children.Add(brand);
-        SetupTool(settingsNav, () => Ui.Text("Настройки"), "M10,2 H14 L14.7,4.6 L16.4,5.4 L18.8,4.2 L21.6,7 L20.3,9.4 L21,11 L23,11.6 V15 L20.6,15.7 L19.7,17.2 L20.8,19.5 L18,22 L15.6,20.7 L14,21.3 L13.4,23 H10 L9.3,20.7 L7.7,20 L5.3,21 L2.7,18.3 L4,15.9 L3.3,14 L1,13.4 V10 L3.6,9.3 L4.3,7.6 L3.3,5.3 L6,2.7 L8.3,4 L9.6,3.6 Z M12,7.5 A5,5 0 1 0 12,17.5 A5,5 0 1 0 12,7.5 Z", Settings);
+        SetupTool(settingsNav, () => Ui.Text("Настройки"), SettingsIcon, Settings);
         var quick = SetupTool(screenLock, () => Ui.Text("Заблокировать секреты"), LockIcon, () => LockStudio(false));
         var full = SetupTool(fullLock, () => Ui.Text("Полностью заблокировать"), "M12,1 L21,5 V11 Q21,18 12,23 Q3,18 3,11 V5 Z M12,7 A2.5,2.5 0 0 0 11,11.8 L10,16 H14 L13,11.8 A2.5,2.5 0 0 0 12,7 Z", () => LockStudio(true));
         BindShortcut(shell, Key.L, quick);
@@ -536,7 +537,7 @@ internal sealed partial class StudioWindow
             { SetStatus(Ui.Text("Перенос строк изменён только для этого сеанса."), error: true); }
         };
         Card(Label(Ui.Text("Общие"), 19), SettingRow(Ui.Text("Тема"), theme), SettingRow(Ui.Text("Язык"), language),
-            TraySetting());
+            UnlockPromptSetting(startup: true), TraySetting());
         var startup = new ComboBox
         {
             ItemsSource = new[] { Ui.Text("Пустую вкладку"), Ui.Text("Ранее открытые файлы") },

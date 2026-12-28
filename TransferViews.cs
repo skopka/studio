@@ -161,6 +161,7 @@ internal sealed partial class StudioWindow
             if (current == TransferFormat.Sops)
                 description.Text += " " + Ui.Text(keys.Length == 0 ? "Добавьте ключ age в выбранный проект." :
                     "Для открытия потребуется приватный ключ age. Сохраните его отдельно.");
+            if (!native) description.Text += " " + Ui.Text("Ключи OTP переносятся только в архиве Studio (.skopka).");
         }
         format.SelectionChanged += (_, _) => Update();
         zip.IsCheckedChanged += (_, _) => Update();

@@ -36,6 +36,16 @@ public sealed class WindowsLockCheck : Application
             started = true;
             try
             {
+                if (desktop.Args?.Contains("--otp") == true)
+                {
+                    await OtpTests.Check(window, manager, directory.FullName);
+                    return;
+                }
+                if (desktop.Args?.Contains("--windows-help") == true)
+                {
+                    await CheckHelp(desktop, window);
+                    return;
+                }
                 if (desktop.Args?.Contains("--windows-tray") == true)
                 {
                     await CheckTray(directory.FullName);
@@ -151,6 +161,7 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("Blank startup ignored");
                 scopedWindow.Close();
                 var draftVault = Path.Combine(sizeDir, "vault.bin");
+                File.WriteAllText(Path.Combine(sizeDir, "prompt-on-startup.txt"), "0");
                 var drafts = new SecretManager(draftVault);
                 drafts.Create("disposable test password");
                 scopedWindow = new StudioWindow(drafts, sizeDir) { ShowInTaskbar = false };
@@ -2418,6 +2429,78 @@ public sealed class WindowsLockCheck : Application
         base.OnFrameworkInitializationCompleted();
     }
 
+    private static async Task CheckHelp(IClassicDesktopStyleApplicationLifetime desktop, StudioWindow window)
+    {
+        foreach (bool english in new[] { false, true })
+        {
+            Ui.English = english;
+            window.RequestedThemeVariant = english ? ThemeVariant.Light : ThemeVariant.Dark;
+            window.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F1 });
+            await Task.Delay(300);
+            var dialog = desktop.Windows.Single(w => w.Owner == window);
+            var menu = dialog.GetVisualDescendants().OfType<ListBox>().Single();
+            var page = dialog.GetVisualDescendants().OfType<ScrollViewer>().Single(v => v.Classes.Contains("helpPane"));
+            var docs = dialog.GetVisualDescendants().OfType<HyperlinkButton>().Single();
+            var bar = page.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>()
+                .Single(b => b.Orientation == Avalonia.Layout.Orientation.Vertical);
+            void Preview(string suffix)
+            {
+                if (Environment.GetEnvironmentVariable("STUDIO_TEST_PREVIEW") != "1") return;
+                var visual = (Control)dialog.Content!;
+                using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(PixelSize.FromSize(visual.Bounds.Size, 1));
+                image.Render(visual);
+                image.Save(Path.Combine(AppContext.BaseDirectory, $"help-{(english ? "en" : "ru")}-{suffix}.png"));
+            }
+            Preview("keys");
+            if (menu.SelectedIndex != 0 || !bar.IsVisible || docs.NavigateUri?.AbsolutePath != (english ? "/en/docs/" : "/docs/") ||
+                bar.TranslatePoint(default, dialog)!.Value.X + bar.Bounds.Width < dialog.Bounds.Width - 2)
+                throw new Exception($"Help navigation or scrollbar position: {bar.Bounds} on {dialog.Bounds}");
+            var grip = bar.GetVisualDescendants().OfType<Border>().Single(c => c.Name == "HelpGrip");
+            var key = page.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Ctrl+C");
+            if (key.TranslatePoint(default, dialog)!.Value.X + key.Bounds.Width + 22 > grip.TranslatePoint(default, dialog)!.Value.X)
+                throw new Exception("Scrollbar overlaps key badges");
+            if (OperatingSystem.IsWindows())
+            {
+                var point = grip.TranslatePoint(new Point(2, 12), dialog)!.Value;
+                var pixel = PixelPoint.FromPoint(point, dialog.RenderScaling);
+                SendMessageW(dialog.TryGetPlatformHandle()!.Handle, 0x0200, 0, (pixel.Y << 16) | pixel.X);
+                dialog.UpdateLayout();
+                Preview("hover");
+                if (!bar.IsPointerOver || grip.Bounds.Width != 8)
+                    throw new Exception($"Help grip hover: {bar.IsPointerOver}, {grip.Bounds.Width}");
+            }
+            page.ScrollToEnd();
+            await Task.Delay(120);
+            if (page.Offset.Y <= 0) throw new Exception("Shortcut list cannot scroll");
+            for (int i = 1; i < menu.ItemCount; i++)
+            {
+                menu.SelectedIndex = i;
+                await Task.Delay(80);
+                if (page.Offset.Y != 0 || docs.NavigateUri?.Scheme != "https" ||
+                    page.GetVisualDescendants().OfType<TextBlock>().Count() < 5)
+                    throw new Exception($"Missing summary or link at {i}");
+                if (i == 3)
+                {
+                    if (docs.NavigateUri.AbsolutePath != (english ? "/en/docs/configuration/" : "/docs/configuration/"))
+                        throw new Exception("Configuration guide did not follow language");
+                    Preview("topic");
+                }
+            }
+            dialog.Width = dialog.MinWidth;
+            dialog.Height = dialog.MinHeight;
+            menu.SelectedIndex = 0;
+            await Task.Delay(200);
+            Preview("small");
+            if (!page.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Ctrl+Shift+L"))
+                throw new Exception("Cannot return to shortcuts");
+            dialog.GetVisualDescendants().OfType<Button>().Single(b => b.IsCancel)
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(150);
+            if (dialog.IsVisible) throw new Exception("Help did not close");
+        }
+        Console.WriteLine("PASS: localized help, shortcut spacing, scrolling, section navigation and links");
+    }
+
     private static async Task CheckTray(string root)
     {
         var dir = Directory.CreateDirectory(Path.Combine(root, "tray")).FullName;
@@ -2686,6 +2769,42 @@ public sealed class WindowsLockCheck : Application
         if (Active() != window || manager.IsOpen || File.ReadAllText(Path.Combine(directory, "prompt-on-return.txt")) != "0")
             throw new Exception("Cannot disable prompt");
         Console.WriteLine("PASS: return, PIN authentication and opt-out");
+
+        const string startup = "Предлагать разблокировать хранилище при запуске";
+        var profile = Path.Combine(directory, "startup");
+        var vault = Path.Combine(profile, "vault.bin");
+        Directory.CreateDirectory(profile);
+        using (var seed = new SecretManager(vault)) seed.Create(master);
+        void Launch()
+        {
+            manager = new SecretManager(vault);
+            window = new StudioWindow(manager, profile) { ShowInTaskbar = false };
+            window.Show();
+            window.Activate();
+        }
+        ToggleSwitch StartupToggle() => window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t =>
+            Avalonia.Automation.AutomationProperties.GetName(t) == startup);
+        Launch();
+        await Prompt("Мастер-пароль контейнера");
+        Click("Отмена"); await Task.Delay(150);
+        window.Hide(); window.Show(); window.Activate(); await Task.Delay(250);
+        if (Active() != window || manager.IsOpen) throw new Exception("Startup prompt repeated after cancel");
+        Click("Настройки"); await Task.Delay(150);
+        if (StartupToggle().IsChecked != true || Toggle().IsChecked != false) throw new Exception("Prompt defaults");
+        StartupToggle().IsChecked = false;
+        window.Close();
+        Launch(); await Task.Delay(300);
+        if (Active() != window || manager.IsOpen) throw new Exception("Startup prompt despite opt-out");
+        Click("Настройки"); await Task.Delay(150);
+        if (StartupToggle().IsChecked != false) throw new Exception("Startup preference lost");
+        StartupToggle().IsChecked = true;
+        window.Close();
+        Launch();
+        (await Prompt("Мастер-пароль контейнера")).Text = master;
+        Click("Открыть"); await Task.Delay(200);
+        if (!manager.IsOpen || Active() != window) throw new Exception("Startup unlock failed");
+        window.Close();
+        Console.WriteLine("PASS: startup unlock default, cancel, tray restore, opt-out and re-enable");
     }
 
     [DllImport("user32.dll")]

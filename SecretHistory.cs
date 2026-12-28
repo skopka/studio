@@ -11,10 +11,12 @@ internal sealed record SecretRevision(Guid Id, DateTimeOffset SavedAt, string Na
 {
     internal const int Limit = 10;
     public string[] Fields { get; init; } = [];
+    public string TotpKey { get; init; } = "";
     public override string ToString() => SavedAt.ToString("u");
 
     internal static SecretRevision Capture(ProjectSecret entry, DateTimeOffset now) =>
-        new(Guid.NewGuid(), entry.Details.Updated ?? entry.Details.Created ?? now, entry.Title.Name, entry.Details, entry.Value, entry.Passphrase, entry.PrivateNote);
+        new(Guid.NewGuid(), entry.Details.Updated ?? entry.Details.Created ?? now, entry.Title.Name, entry.Details, entry.Value, entry.Passphrase, entry.PrivateNote)
+        { TotpKey = entry.TotpKey };
 
     internal static ProjectSecret Track(ProjectSecret current, ProjectSecret next, DateTimeOffset now, bool restoring = false)
     {
@@ -29,16 +31,17 @@ internal sealed record SecretRevision(Guid Id, DateTimeOffset SavedAt, string Na
     }
 
     internal ProjectSecret Apply(SecretTitle current) => new(current with { Name = Name }, Value)
-        { Details = Details, Passphrase = Passphrase, PrivateNote = PrivateNote };
+        { Details = Details, Passphrase = Passphrase, PrivateNote = PrivateNote, TotpKey = TotpKey };
 
     internal IEnumerable<string> Changes(ProjectSecret next) =>
         Compare(Name != next.Title.Name, Value != next.Value, Passphrase != next.Passphrase,
-            PrivateNote != next.PrivateNote, Details, next.Details);
+            PrivateNote != next.PrivateNote, TotpKey != next.TotpKey, Details, next.Details);
 
-    internal static IEnumerable<string> Compare(bool renamed, bool value, bool phrase, bool note, SecretDetails previous, SecretDetails d)
+    internal static IEnumerable<string> Compare(bool renamed, bool value, bool phrase, bool note, bool otp, SecretDetails previous, SecretDetails d)
     {
         if (renamed) yield return "Название";
         if (value) yield return "Value";
+        if (otp) yield return "Ключ OTP";
         if (phrase) yield return "Парольная фраза";
         if (note) yield return "Защищённая заметка";
         if (previous.Login != d.Login) yield return "Логин";
@@ -82,6 +85,7 @@ internal sealed partial class Vault
         bool Changed(string key) => !JsonElement.DeepEquals(current.GetProperty(key), old.GetProperty(key));
         var renamed = !JsonElement.DeepEquals(current.GetProperty("Title").GetProperty("Name"), old.GetProperty("Name"));
         return SecretRevision.Compare(renamed, Changed("Value"), Changed("Passphrase"), Changed("PrivateNote"),
+            HasOtp(current) != HasOtp(old) || (HasOtp(old) && Changed(nameof(ProjectSecret.TotpKey))),
             old.GetProperty("Details").Deserialize<SecretDetails>()!, current.GetProperty("Details").Deserialize<SecretDetails>()!).ToArray();
     });
 
@@ -95,12 +99,12 @@ internal sealed partial class SecretManager
     public string[] Differences(Guid id, Guid revision) => Session.Differences(id, revision);
     public RevisionInfo[] History(Guid id) => Session.History(id);
     public string HistoricalValue(Guid id, Guid revision, SecretField field) =>
-        Session.ReadRevision(id, revision, e => e.GetProperty(field.ToString()).GetString()!);
+        Session.ReadRevision(id, revision, e => Vault.FieldValue(e, field));
 
-    public (string Name, SecretDetails Details, bool HasValue, bool Phrase, bool Note) RevisionMetadata(Guid id, Guid revision) =>
+    public (string Name, SecretDetails Details, bool HasValue, bool Phrase, bool Note, bool Otp) RevisionMetadata(Guid id, Guid revision) =>
         Session.ReadRevision(id, revision, e => (e.GetProperty("Name").GetString()!,
             e.GetProperty("Details").Deserialize<SecretDetails>()!, !e.GetProperty("Value").ValueEquals(""),
-            !e.GetProperty("Passphrase").ValueEquals(""), !e.GetProperty("PrivateNote").ValueEquals("")));
+            !e.GetProperty("Passphrase").ValueEquals(""), !e.GetProperty("PrivateNote").ValueEquals(""), Vault.HasOtp(e)));
 
     public SecretTitle RestoreRevision(Guid id, Guid revision)
     {
@@ -195,7 +199,7 @@ internal sealed partial class StudioWindow
         panel.Children.Add(Label(fields.Length == 0 ? Ui.Text("Совпадает с текущей версией") :
             Ui.Text("Отличия от текущей версии") + " · " + string.Join(", ", fields), 14));
         var previous = title with { Name = old.Name };
-        SecretFields(panel, previous, old.Details, EntryFields(previous, old.Details, old.HasValue, old.Phrase, old.Note), version.Id);
+        SecretFields(panel, previous, old.Details, EntryFields(previous, old.Details, old.HasValue, old.Phrase, old.Note, old.Otp), version.Id);
         ProjectField(panel, title);
         var restore = Action(Ui.Text("Восстановить"), () => Restore(title, version, fromAgent), "accent");
         var delete = Action(Ui.Text("Удалить версию"), async () =>

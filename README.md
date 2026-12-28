@@ -1,208 +1,293 @@
 # Skopka Studio
 
-Skopka Studio — настольный инструмент для работы с секретами, SSH-ключами и конфигурациями на C#, .NET 10 и Avalonia. Храните рабочие записи в локальном зашифрованном контейнере, сопоставляйте ключи с SSH-агентом и редактируйте JSON, JSON5, YAML, .env и INI как текст или дерево.
+**English** · [Русский](README.ru.md)
 
-## Бета 16
+Skopka Studio is a desktop app for managing secrets, SSH keys and configuration files. Keep entries in a local encrypted vault, match keys against your SSH agent and edit JSON, JSON5, YAML, .env and INI as text or as a tree. Studio is built with C#, .NET 10 and Avalonia.
 
-[Руководство по бета-версии](https://studio.skopka.ru/docs/) · [Быстрый старт](https://studio.skopka.ru/docs/start/) · [Контейнер и перенос](https://studio.skopka.ru/docs/vault/) · [SOPS](https://studio.skopka.ru/docs/sops/) · [English documentation](https://studio.skopka.ru/en/docs/)
+## Beta 18
 
-[Скачать Studio 0.1.0-beta.17](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.17) · [Расширение 0.6.0 для Chrome и Edge](https://github.com/skopka/studio/releases/tag/browser-v0.6.0) · [Установка и обновление](docs/distribution.md) · [Проверка подписи Windows](security/README.md)
+[Download Studio 0.1.0-beta.18](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.18) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
 
-Это предварительная версия. Начните с тестовых данных и храните независимые резервные копии важных секретов. В публичных отчётах об ошибках не прикладывайте ключи, содержимое конфигураций, контейнеры и скриншоты с личными данными.
+[Beta guide](https://studio.skopka.ru/en/docs/) · [Quick start](https://studio.skopka.ru/en/docs/start/) · [Vault and migration](https://studio.skopka.ru/en/docs/vault/) · [SOPS](https://studio.skopka.ru/en/docs/sops/) · [Документация на русском](https://studio.skopka.ru/docs/)
 
-Для запуска готовых сборок распакуйте архив полностью либо установите пакет для своей ОС и архитектуры. Переносимый вариант хранит данные в профиле пользователя. Для переноса хранилища используйте зашифрованный экспорт.
+**This is a prerelease.** Start with test data and keep independent backups of important secrets. Leave keys, configuration contents, vault files and screenshots with personal data out of public bug reports.
 
-Исходный код Studio распространяется по [лицензии MIT](LICENSE). [Сторонние компоненты](licenses/) сохраняют свои лицензии. В дистрибутивы входят неизменённые утилиты [SOPS 3.13.3](https://github.com/getsops/sops/tree/v3.13.3) и [age 1.4.0](https://github.com/FiloSottile/age/tree/v1.4.0).
+Install the package for your operating system and architecture or extract the entire portable archive. Portable builds keep data in your user profile. To move your vault to another computer, use encrypted export.
 
-Нажмите F1 или значок «?» рядом с настройками, чтобы открыть справку по горячим клавишам. Esc закрывает справку. Внизу окна есть ссылка на онлайн-руководство.
+Studio's source code is available under the [MIT license](LICENSE). [Third-party components](licenses/) retain their own licenses. Packages include unmodified builds of [SOPS 3.13.3](https://github.com/getsops/sops/tree/v3.13.3) and [age 1.4.0](https://github.com/FiloSottile/age/tree/v1.4.0).
 
-Ctrl+F переводит фокус в поиск в разделах «Мои секреты», «Конфигурация» и «SSH-агент». Ctrl+L блокирует доступ к секретам, Ctrl+Shift+L полностью закрывает контейнер. На macOS используйте ⌘ вместо Ctrl.
+Press **F1** or click **?** next to Settings to open Help at the keyboard shortcuts. Choose a topic on the left for a short guide. The link at the bottom opens the corresponding documentation. Press **Esc** to close Help.
 
-В разделе «Настройки» → «Общие» можно включить «При закрытии сворачивать в системный трей». Крестик скроет окно, а меню значка Studio позволит открыть его снова или выйти из приложения. Автоблокировка продолжает работать в трее. По умолчанию крестик завершает работу Studio.
+**Ctrl+F** focuses search in My secrets, Configuration and SSH agent. **Ctrl+L** locks access to secrets. **Ctrl+Shift+L** closes the vault completely. On macOS use ⌘ in place of Ctrl.
 
-## Запуск из исходного кода
+If you already have a vault, Studio asks for the master password once at startup. Choose **Cancel** to keep the vault locked. To skip this prompt on future launches, turn off **Settings → General → Prompt to unlock the vault on startup**. Reopening Studio from the system tray does not repeat the startup prompt.
 
-Установите актуальный .NET 10 SDK. Studio проверяет SHA-256 официальных сборок SOPS 3.13.3, age 1.4.0, age-keygen и age-plugin-batchpass для своей архитектуры. Положите утилиты рядом с приложением. В Linux Studio также проверяет /usr/bin и /usr/local/bin. Для работы с файлами SOPS поддерживаются локальные ключи age. Метаданные с внешними источниками ключей отклоняются.
+In **Settings → General**, turn on **Minimize to the system tray on close** to hide the window when you click the close button. The tray menu lets you reopen Studio or exit. The idle lock still applies in the tray. By default, closing the window exits Studio.
+
+## Run from source
+
+Install a current .NET 10 SDK. Studio checks the SHA-256 digests of the official builds of SOPS 3.13.3, age 1.4.0, age-keygen and age-plugin-batchpass for your architecture. Place the tools next to the application. On Linux, Studio also checks `/usr/bin` and `/usr/local/bin`. Studio supports local age keys for SOPS files and rejects metadata that refers to external key sources.
 
 ```sh
 dotnet run --project Skopka.Studio.csproj
 ```
 
-1. Откройте «Конфигурация». В безымянную вкладку вставьте JSON, JSON5, YAML, .env или INI. Для редактирования файла нажмите «Открыть…» и выберите недавний файл, системный диалог или поиск по файлам проекта. Для просмотра структуры, поиска и открытых значений ключ не нужен.
-2. Установите галочку «Дерево», чтобы увидеть структуру, или снимите её для просмотра исходного текста. Щелчок по имени или значению в тексте либо по узлу дерева открывает справа карточку. В узком окне она появляется поверх редактора. В пути над полями нажмите на имя родителя, индекс массива или знак $ для перехода к соответствующему узлу. Дерево выделит его автоматически. Переключение вида сохраняет карточку. Карандаш у имени меняет только последний ключ пути, включая имя объекта или массива. Индексы массива меняются при переносе. Обычный текст можно сохранить в файл или скопировать.
-3. Для шифрования включите SOPS и выберите ключ age из активного проекта. Ключ можно импортировать в карточке. Для файла SOPS режим включается автоматически. Исходный текст такого файла доступен только для чтения. Расшифрованные значения показываются по кнопке «Раскрыть» и скрываются при блокировке.
-4. Нажмите на карандаш, измените имя или значение и перейдите в другое поле. Правка попадёт в документ. Esc отменяет ввод. В группе можно редактировать строки по очереди, оставаясь в карточке группы. Tab и Shift+Tab переходят по кругу между значениями группы, пропуская объекты и массивы. Enter применяет правку, Shift+Enter вставляет перенос строки. Стрелка внутри поля открывает меню типов. Для значения null в JSON, JSON5 или YAML выберите тип null и нажмите Enter. В SOPS эта опция доступна для открытых полей JSON и YAML, поскольку null остаётся видимым в файле. Ввод null с типом «Строка» сохранит текст. Если значение не подходит, при выходе из поля можно продолжить или отменить правку. Для записи на диск используйте Ctrl+S (⌘S на macOS). В SOPS введите значение с учётом типа поля. Строки вводятся без внешних кавычек, для чисел используется десятичная точка, для логических значений — true и false. Studio изменит зашифрованную копию и проверит результат через `sops decrypt --extract`. Для записи на диск нажмите «Сохранить». «Сохранить как…» создаёт новый файл.
-5. По умолчанию шифруются все поля нового документа. В уже зашифрованном документе замок сразу меняет исходный текст и дерево во вкладке. Для нового документа правила применяются при сохранении или копировании. Перед перезаписью Studio проверяет содержимое файла на диске. При внешних изменениях сохраните свою версию под другим именем. Нажмите на закрытый замок и подтвердите действие, чтобы оставить поле открытым. Открытый замок позволяет вернуть шифрование. У объектов и массивов на этом месте стрелка перехода к вложенным полям. Смена правил работает для одного получателя age, заменяет правило SOPS и требует подтверждения. Если имена повторяются или выбрана часть массива и правило затронет другие значения, Studio остановит операцию. Правки исходного текста сбрасывают выбор исключений. В режиме SOPS копируется зашифрованный результат. Для открытия существующего файла без изменения правил сохраняются его получатели и настройки.
-6. В дереве перетащите узел к верхнему или нижнему краю строки для вставки до или после неё. Перенос в центр объекта или массива добавляет узел в конец. Поля переносятся между объектами, элементы массивов между массивами. В YAML, INI и .env переносятся отдельные строки или блоки. Studio отклонит перенос, если не удаётся сохранить структуру и значения. Для переименования и переноса в SOPS потребуется повторное шифрование с одним ключом age.
-7. Нажмите правой кнопкой на узел дерева или используйте значки в карточке. «Добавить узел» создаёт дочерний узел в объекте или массиве, а для простого значения добавляет соседний. Выберите строку, число, логическое значение, null, объект или массив. Для .env доступны строки, для INI также секции. Удаление ветки требует подтверждения. Корень удалить нельзя.
-8. Команды копирования создают соседний узел сразу после исходного. Для объекта задайте уникальное имя поля. В массиве новый индекс назначается автоматически. Копия без значений сохраняет вложенные ключи, порядок и длину массивов, заменяет строки на пустые, числа на 0 и логические значения на false. Значение null сохраняется. В SOPS копия наследует правила исходных полей, а новые поля по умолчанию шифруются. Документ на диске меняется только после сохранения.
-9. Для SOPS поддерживаются .env, INI, однодокументный YAML и строгий JSON с объектом в корне. JSON5 доступен для работы с текстом и деревом. Для шифрования предварительно приведите его к JSON.
+1. **Open Configuration.** Paste JSON, JSON5, YAML, .env or INI into an untitled tab. To edit a file, choose **Open…** and select a recent file, use the system file picker or search project files. You can inspect the structure, search and view unencrypted values without a key.
+2. **Choose a view.** Check **Tree** to see the structure or clear it for source text. Click a name or value in the source or a tree node to open its card on the right. In narrow windows the card overlays the editor. Click a parent name, an array index or `$` in the path above the fields to jump to that node. The tree highlights it. Switching views keeps the card open. The pencil next to the name changes only the last key in the path, including object and array names. Moving array items changes their indexes. You can save or copy plain text.
+3. **Enable SOPS** for encryption and choose an age key from the active project. You can import a key from the card. Studio detects existing SOPS files and opens the source read-only. Use **Reveal** for a single value or **Show all values** to preview decrypted values in both views. Locking Studio hides them.
+4. **Edit a field.** Click the pencil, edit the name or value and move to another field to apply the change. Esc cancels it. In a group card, Tab and Shift+Tab cycle through editable values, skipping objects and arrays. Enter applies an edit. Shift+Enter inserts a line break. Use the arrow inside the field to choose a type. For JSON, JSON5 or YAML nulls, choose the null type and press Enter. In SOPS this option is available for unencrypted JSON and YAML fields because null remains visible in the file. Typing `null` with the String type stores text. If validation fails when leaving the field, you can continue editing or cancel.
 
-## Файлы проектов
+   For SOPS, enter strings without enclosing quotes, use a decimal point for numbers and enter `true` or `false` for booleans. Studio updates the encrypted copy and checks the result with `sops decrypt --extract`. Press **Ctrl+S** (⌘S on macOS) or choose **Save** to write to disk. **Save as…** creates a new file.
+5. **Choose which fields to encrypt.** New documents encrypt every field by default. Click a closed padlock and confirm to leave a field unencrypted. Click an open padlock to encrypt it again. Objects and arrays have an arrow to open their children. In an encrypted document, a change updates the source and tree immediately. For a new document, Studio applies the rules on save or copy. Copying in SOPS mode produces encrypted output.
 
-При привязке файла можно задать необязательное «Название в проекте». Это имя видно на вкладке и в списках файлов. Оно хранится в открытом каталоге проектов, поэтому не включайте в него секреты. В окне «Файл проекта» нажмите карандаш возле строки, чтобы изменить настройки без открытия файла. Кнопка «Удалить из проекта» в настройках снимает привязку после подтверждения. Сам файл остаётся на диске.
+   Changing the rules requires a single age recipient and confirmation to replace the SOPS rule. Studio stops if duplicate names or a partial array selection would affect other values. Editing the source resets the exclusions. Opening an existing file without changing its rules preserves its recipients and settings. Before overwriting a file, Studio checks its contents on disk. Save under another name if another application changed it.
+6. **Move nodes.** Drag a node to the top or bottom edge of a row to insert it before or after that row. Drop it in the middle of an object or array to append it. Move fields between objects and array items between arrays. YAML, INI and .env use individual lines or blocks. Studio rejects a move if it cannot preserve the structure and values. Renaming or moving SOPS nodes requires re-encryption with one age key.
+7. **Add or delete nodes.** Right-click a tree node or use the icons on its card. **Add node** adds a child to an object or array, or a sibling to a scalar. Choose a string, number, boolean, null, object or array. The .env format supports strings. INI also supports sections. Deleting a branch requires confirmation. You cannot delete the root.
+8. **Duplicate a node.** The copy appears immediately after the original. Give an object field a unique name. Array indexes are assigned automatically. Copying without values preserves nested keys, order, array lengths and nulls. Strings become empty, numbers become 0 and booleans become false. In SOPS, copies inherit the original fields' rules. New fields are encrypted by default. The file on disk changes only when you save.
+9. **Check the format.** SOPS supports .env, INI, single-document YAML and strict JSON with an object at the root. You can edit JSON5 as text or a tree. Convert it to JSON before encryption.
 
-Кнопка «Открыть…» показывает до десяти последних файлов текущего проекта. В «Все проекты» видны десять последних путей из всех списков без повторений. «Открыть файл…» вызывает системный диалог. «Файл проекта…» открывает поиск по именам, путям и названиям проектов.
+## Project files
 
-Открытие файла в редакторе само по себе не прикрепляет его. Нажмите «Прикрепить к проекту…», выберите проект, формат и при необходимости ключ age. В «Настройках файла» можно сменить проект или выбрать «Без проекта» для отвязки. Если в старом каталоге один путь принадлежал нескольким проектам, Studio оставляет первый из них в порядке каталога. Содержимое файлов на диске при этом не меняется.
+When attaching a file, you can give it a display name for tabs and file lists. This name is stored in the unencrypted project catalog. Keep secrets out of it. In the project file picker, click the pencil next to a row to change settings without opening the file. **Remove from project** detaches it after confirmation and leaves the file on disk.
 
-При включении SOPS и открытии файла с сохранённым режимом SOPS редактор запрашивает разблокировку закрытого хранилища. При удалении ключа age Studio показывает привязанные файлы. По умолчанию они остаются в проекте с выключенным режимом SOPS. Их содержимое остаётся зашифрованным, если оно было зашифровано. Можно отдельно выбрать отвязку от проекта и затем удаление с диска с дополнительным подтверждением.
+**Open…** lists up to ten recent files for the current project. **All projects** combines the ten most recent distinct paths across lists. **Open file…** opens the system picker. **Project file…** searches by name, path and project name.
 
-Связь с ключом хранится в зашифрованном контейнере и восстанавливается после разблокировки только для ключей проекта файла. У неприкреплённых файлов выбранный ключ не сохраняется. Формат, режим SOPS, история открытия и привязка файла к проекту хранятся локально в projects.json. История и настройки файла не входят в экспорт секретов.
+Opening a file does not attach it. Choose **Attach to project…**, select the project and format and optionally select an age key. In file settings, change the project or choose **No project** to detach the file. If an older catalog lists a path under several projects, Studio keeps the first project in catalog order. The file contents stay intact.
 
-## Вкладки конфигурации
+Enabling SOPS or opening a file with a saved SOPS setting prompts you to unlock a locked vault. When you delete an age key, Studio lists the associated files. By default, they stay in the project with SOPS mode off. Encrypted contents remain encrypted. You can opt to detach the files and, with additional confirmation, delete them from disk.
 
-Кнопка «+» справа от последней вкладки создаёт пустую вкладку. Для изменения порядка перетащите заголовок вкладки мышью. Порядок файлов восстанавливается после перезапуска. Можно открыть до 10 вкладок. Файл откроется в пустой вкладке или в новой, а повторный выбор переключит на уже открытый файл. Точка у названия отмечает изменения. Переключатель «Основное меню» / «Меню редактора» расположен над кнопками блокировки и настроек.
+The encrypted vault stores the key association. After unlocking, Studio restores it only for keys in the file's project. Unattached files do not remember the selected key. Studio stores the format, SOPS mode, recent file history and project association locally in `projects.json`. Secret exports exclude file history and settings.
 
-В узком режиме пять значков открывают поиск по пути, команды источника, просмотра и SOPS, сохранения и копирования, преобразования. Панель появляется поверх редактора. Чтобы скрыть её, нажмите значок ещё раз, щёлкните в редакторе или нажмите Esc.
+## Configuration tabs
 
-Назад и вперёд по истории можно перейти боковыми кнопками мыши или сочетаниями Alt+← и Alt+→ (на macOS — ⌘[ и ⌘]). Ctrl+S сохраняет активную конфигурацию, Ctrl+Shift+S открывает «Сохранить как…». На macOS используйте ⌘ вместо Ctrl.
+Click **+** after the last tab to create a blank tab. Drag tabs to reorder them. Studio restores their order on restart. You can open up to ten tabs. A file opens in an empty tab or a new one. Selecting an open file activates its tab. A dot marks unsaved changes.
 
-Крестик и средняя кнопка мыши закрывают вкладку. Ctrl+Shift+T возвращает последние пять закрытых вкладок по одной, пока есть свободное место. После закрытия последней вкладки остаётся пустая.
+The **Main menu / Editor menu** switch sits above the lock and settings buttons. In compact mode, five icons open panels for path search, source commands, viewing and SOPS, saving and copying, and conversion. Click the icon again, click in the editor or press Esc to dismiss the panel.
 
-В «Настройки → Конфигурация → При запуске открывать» выберите пустую вкладку или ранее открытые файлы (по умолчанию). Настройка действует при первом открытии каждого пространства после запуска. Для каждого проекта, «Без проекта» и «Все проекты» отдельно запоминаются вкладки, их порядок и активный файл. При переключении в текущем сеансе сохраняются также черновики и история закрытых вкладок каждого пространства. В локальных файлах configuration-tabs*.json хранятся пути сохранённых файлов, позиции и идентификаторы зашифрованных черновиков. Старый общий список используется для «Все проекты». При восстановлении файлы читаются заново, недоступные пропускаются. При обычном выходе или блокировке с открытым контейнером Studio помещает несохранённые конфигурации в зашифрованный контейнер. Восстанавливаются текст, положение курсора, выбранный узел и незавершённая правка. Черновики доступны после разблокировки, в том числе при настройке пустой стартовой вкладки. Они не входят в экспорт секретов. Сохранение файла и явное закрытие вкладки удаляют её черновик. При закрытом хранилище Studio предложит разблокировать его мастер-паролем. Если контейнер ещё не создан, программа предупредит о потере правок. Аварийное завершение может привести к потере последних изменений.
+Use the mouse side buttons or **Alt+←** and **Alt+→** to go back and forward (⌘[ and ⌘] on macOS). Ctrl+S saves the active configuration. Ctrl+Shift+S opens **Save as…**. On macOS use ⌘ instead of Ctrl.
 
-## JSON / JSON5
+Click the close button or middle-click to close a tab. Ctrl+Shift+T reopens up to five recently closed tabs, one at a time, while space remains. Closing the last tab leaves an empty one.
 
-Снимите галочку «Дерево» и вставьте текст. Studio автоматически определяет JSON или JSON5 и строит дерево. Нажмите на ошибку для перехода к строке и столбцу. Комментарий в конце строки относится к предыдущему элементу, комментарий на отдельной строке — к следующему. Выбор в дереве выделяет значение в тексте. Для поиска подойдут `services.0.name`, `$.services[0].name` и `$["ключ.с.точкой"]`. Индексы начинаются с нуля. В дереве до 100 000 элементов, глубина до 128, ввод до 2 000 000 символов. Текст остаётся в памяти окна при смене раздела и блокировке хранилища. В режиме «Поиск по пути» можно вставить целиком ключ `stacks/shared/kubernetes/kubeconfig.test.local`. При совпадении имён во вложенных группах переключайтесь между результатами клавишами Enter и Shift+Enter. Для явного обращения к вложенным полям используйте `$.a.b`, для одного ключа с точкой — `$["a.b"]`.
+Under **Settings → Configuration**, choose whether to start with an empty tab or reopen previous files (the default). This setting applies the first time you open each workspace after launch. Each project, No project and All projects has its own tabs, order and active file. Switching workspaces during a session also preserves drafts and closed-tab history.
 
-Когда включён перенос строк, длинное значение можно свернуть стрелкой рядом с номером строки. Поиск по скрытому тексту автоматически раскрывает значение. Сворачивание не меняет исходный текст.
+Local `configuration-tabs*.json` files store saved file paths, positions and encrypted draft IDs. The old shared list becomes the All projects list. On restore, Studio rereads files and skips unavailable paths. On a normal exit or lock with the vault open, Studio saves unsaved configurations inside the encrypted vault, including text, cursor position, selected node and unfinished edits. Drafts reappear after unlocking, even if you start with an empty tab. Secret exports exclude drafts. Saving a file or explicitly closing its tab removes the draft. If the vault is locked, Studio offers to unlock it with the master password. If no vault exists, Studio warns about losing edits. A crash can lose recent changes.
 
-Кнопка «Копировать значение» в карточке поля или в строке группы копирует значение без внешних кавычек строки. Для зашифрованного поля Studio использует ключ SOPS и оставляет значение скрытым в карточке.
+## JSON and JSON5
 
-В режиме исходного текста под настройками SOPS откройте «Действия с текстом». «Форматировать» расставляет отступы в JSON, JSON5 и YAML, а в INI и .env нормализует пробелы у разделителя. «Сжать» убирает лишние пробелы в JSON и JSON5, для YAML использует запись со скобками. «Декодировать Unicode» заменяет последовательности вроде \u0417 на З в JSON, JSON5 и строках YAML в двойных кавычках. В INI и .env доступно только форматирование.
+Clear **Tree** and paste text. Studio detects JSON or JSON5 and builds a tree. Click an error to jump to its line and column. An end-of-line comment belongs to the preceding item. A standalone comment belongs to the next item. Selecting a tree node highlights its value in the text.
 
-Действия применяются к текущему тексту вкладки. Файл на диске меняется только при сохранении. Для уже зашифрованного файла SOPS форматирование работает с шифротекстом и метаданными без раскрытия значений. Если менялось только оформление открытого файла, для сохранения ключ не нужен. Ручные правки по-прежнему требуют проверки через SOPS.
+Search using paths such as `services.0.name`, `$.services[0].name` or `$["key.with.dots"]`. Indexes start at zero. **Path search** also accepts a literal key such as `stacks/shared/kubernetes/kubeconfig.test.local`. When nested groups have matching names, press Enter or Shift+Enter to cycle through results. Use `$.a.b` to navigate nested fields and `$["a.b"]` for one key containing a dot.
 
-## Связи записей
+The tree supports up to 100,000 items and 128 levels. Input is limited to 2,000,000 characters. Text stays in window memory when you switch sections or lock the vault.
 
-Кнопка «Связать» открывает выбор существующих записей или создание новой. Направление задаёт роль добавляемой записи относительно открытой. Снимите отметку с существующей связи, чтобы удалить её. Вложенность ограничена одним уровнем.
+When line wrapping is on, click the arrow beside a line number to collapse a long value. Searching for hidden text expands it. Folding leaves the source unchanged.
 
-## История изменений
+**Copy value** on a field card or group row copies strings without their outer quotes. For an encrypted field, Studio uses the SOPS key and keeps the value hidden on the card.
 
-Кнопка с часами в карточке показывает до десяти предыдущих версий записи в зашифрованном контейнере. В диалоге можно выбрать текущую или одну из сохранённых версий. Дата показывает время сохранения записи. Карточка выбранной версии перечисляет отличия от текущего состояния. Откат и восстановление создают новую версию. При сохранении без изменения полей история не растёт. Восстановление возвращает прежние поля и сохраняет действующие проекты и связи. Изменения состава проектов и связей отдельно не версионируются.
+In source view, open **Text actions** under the SOPS settings.
 
-Можно удалить отдельную версию или всю историю. При удалении записи удаляются и её версии. История не включается в экспорт по умолчанию. При включении опции в зашифрованный архив попадут и старые значения секретов. При объединении записей с совпадающими идентификаторами сохраняется местная история.
+- **Format** indents JSON, JSON5 and YAML and normalizes spacing around separators in INI and .env. Formatting is the only text action for INI and .env.
+- **Compact** removes redundant whitespace from JSON and JSON5 and uses flow style for YAML.
+- **Decode Unicode** converts escapes such as `\u0417` to З in JSON, JSON5 and double-quoted YAML strings.
+
+These actions affect the current tab. The disk file changes when you save. Formatting an encrypted SOPS file works on ciphertext and metadata without revealing values. If you only changed the formatting of an open file, you can save without a key. Manual edits still require SOPS validation.
+
+## Link entries
+
+Choose **Link** to select an existing entry or create one. The direction determines how the added entry relates to the open entry. Clear an existing link to remove it. Nesting is limited to one level.
+
+## Version history
+
+The clock on an entry card opens up to ten earlier versions stored in the encrypted vault. Choose the current version or a saved one. The date shows when the entry was saved. The selected version's card lists differences from the current state.
+
+Rolling back or restoring creates a new version. Saving unchanged fields adds no history. Restoring brings back the old fields and preserves current projects and links. Project membership and link changes have no separate version history.
+
+Delete one version or the entire history. Deleting an entry deletes its versions. Exports exclude history by default. If you include it, the encrypted archive contains earlier secret values too. Merging entries with matching IDs preserves local history.
 
 ## Base64
 
-В разделе «Base64» выберите «Декодировать», «В Base64» или «В Base64URL». Результат обновляется при вводе. Кнопка «Поменять местами» переносит результат в исходное поле и меняет направление преобразования. При выходе из раздела и блокировке Studio оба поля очищаются.
+Choose **Decode**, **To Base64** or **To Base64URL**. The result updates as you type. **Swap** moves the result to the input and reverses the conversion. Leaving this section or locking Studio clears both fields.
 
-Для кодирования используется UTF-8. Обычный Base64 добавляет знаки «=» по необходимости. Base64URL использует «-» и «_» вместо «+» и «/» и опускает завершающие «=». Декодер принимает оба варианта, в том числе с переносами строк и без «=».
+Encoding uses UTF-8. Standard Base64 adds `=` padding where necessary. Base64URL uses `-` and `_` in place of `+` and `/` and omits trailing padding. The decoder accepts both variants, including line breaks and missing padding.
 
-При копировании поля секрета или значения конфигурации в буфер попадает оригинал. Если строка похожа на Base64 и декодируется в текст, внизу окна появляется кнопка «Копировать декодированный текст». Она работает, пока исходное значение остаётся в буфере Studio. Распознавание приблизительное. Base64 — способ кодирования, который не защищает секрет паролем.
+Copying a secret field or configuration value puts the original on the clipboard. If it looks like Base64 and decodes to text, **Copy decoded text** appears at the bottom of the window. It works while the original is still on Studio's clipboard. Detection is approximate. Base64 encoding provides no password protection.
 
-## SSH-агент
+## SSH agent
 
-Выбор сохраняется локально. По умолчанию Studio определяет агент автоматически. В Windows проверяется именованный канал OpenSSH, который также использует Bitwarden Desktop. В Linux Studio проверяет SSH_AUTH_SOCK и стандартные сокеты Bitwarden, включая Snap и Flatpak. Можно выбрать OpenSSH или Bitwarden вручную. В режиме «Другой» укажите полный путь к локальному каналу Windows или сокету Linux и нажмите «Обновить».
+Studio detects the agent automatically. On Windows it checks the OpenSSH named pipe, also used by Bitwarden Desktop. On Linux it checks `SSH_AUTH_SOCK` and standard Bitwarden sockets, including Snap and Flatpak. You can select OpenSSH or Bitwarden manually. For **Other**, enter the full path to a local Windows pipe or Linux socket, then click **Refresh**.
 
-Поиск работает по всем проектам. Цветовая полоска показывает основной проект совпавшей записи. Подпись берётся из Studio, а при отсутствии совпадения используется комментарий агента. Полная карточка открывается прямо в разделе агента. Щелчок по строке открывает карточку с комментарием, отпечатком и публичным ключом. При совпадении можно скопировать приватный ключ из открытого контейнера или открыть полную запись с тегами и заметками. Публичные ключи можно скопировать и сохранить в .pub. После разблокировки Studio сопоставляет ключи агента с публичными ключами записей во всех проектах, игнорируя комментарий. После подтверждения Studio передаёт ключ по проверенному соединению с системным OpenSSH. При смене получателя передача отменяется. Если подтвердить процесс агента невозможно, в том числе при закрытом доступе к /proc в Linux, доступны только операции чтения. Блокировка Studio не выгружает ключи из службы. Bitwarden и произвольный сокет открываются только для чтения.
+Search covers every project. A colored strip shows the matching entry's primary project. Studio uses the entry label when available and the agent's comment otherwise. Click a row to see its comment, fingerprint and public key. Copy the public key or save it to a `.pub` file. After unlocking, Studio compares public keys across all projects, ignoring comments. For a match, copy the private key from the open vault or open the full card with tags and notes directly in the agent section.
 
-## Режимы конфигурации и преобразование
+After confirmation, Studio sends the key over a verified connection to the system OpenSSH agent. A change of recipient cancels the transfer. If Studio cannot verify the agent process, for example when Linux restricts access to `/proc`, only read operations are available. Bitwarden and custom sockets are read-only. Locking Studio leaves loaded keys in the agent.
 
-Для файла SOPS включите «Показать все значения». Studio расшифрует значения выбранным ключом age. Флажок действует и в дереве, и в исходном тексте. При смене вкладки или ключа, потере фокуса окна, уходе в трей и блокировке значения снова скрываются.
+## Configuration modes and conversion
 
-В исходном тексте щёлкните по подчёркнутому значению. «Копировать значение» копирует расшифрованное содержимое поля. «Редактировать» выключает предпросмотр и выделяет исходный фрагмент `ENC[…]` в редакторе. Во время предпросмотра исходный текст доступен только для чтения. Черновики, поиск и копирование документа используют исходный текст с зашифрованными полями.
+For a SOPS file, turn on **Show all values** to decrypt values with the selected age key. The setting applies to the tree and source. Switching tabs or keys, leaving the window, sending Studio to the tray or locking it hides the values again.
 
-В безымянной вкладке формат определяется автоматически или выбирается вручную. При первом сохранении выберите имя нового файла. Вкладка получит это имя. Следующие сохранения обновляют файл после проверки внешних изменений. Для записи в другой файл выберите «Сохранить как…».
+Click an underlined value in the source. **Copy value** copies the decrypted contents of that field. **Edit** turns preview off and selects the original `ENC[…]` fragment. The source is read-only during preview. Drafts, search and whole-document copying use the source with encrypted fields.
 
-Поиск в боковом меню находит текст без учёта регистра, в том числе в документе с ошибкой. Enter переходит к следующему совпадению, Shift+Enter возвращает к предыдущему. Крестик очищает запрос и оставляет текст документа без изменений. Флажок «Поиск по пути» переключает поиск на адрес элемента, например services.0.name.
+Studio detects an untitled tab's format automatically, or you can select it manually. On the first save, choose a file name. The tab takes that name. Subsequent saves check for external changes before updating the file. Choose **Save as…** to write to another file.
 
-Номер текущей строки выделен мятным цветом. Наведите указатель на красный значок у номера строки для просмотра ошибки или нажмите на него для перехода к месту ошибки. В настройках раздела «Конфигурация» включите «Переносить строки», чтобы длинные строки помещались по ширине окна. Нумерация слева соответствует исходным строкам документа.
+Sidebar search is case-insensitive and works even when the document contains errors. Enter advances to the next match. Shift+Enter returns to the previous one. The clear button clears the search and leaves the document intact. **Path search** switches to an element address such as `services.0.name`.
 
-Для .env используйте имя переменной, для INI — путь вида `database.host`. В SOPS значения обоих форматов редактируются как строки JSON в двойных кавычках. Для шифрования .env нужны записи `NAME=value` без `export`, служебного префикса `sops_` и буквальных многострочных значений. Новую строку в таком значении задавайте через `\n`.
+The current line number is mint green. Hover over the red icon next to a line number to read the error or click it to jump to the problem. Enable wrapping in Configuration settings to fit long lines to the window. The numbers still refer to the original document lines.
 
-Выберите целевой формат и нажмите «Преобразовать». Для файла результат откроется в отдельной безымянной вкладке. Для безымянной вкладки результат заменит её текст после подтверждения. Исходный файл на диске не меняется. Не переносятся комментарии и форматирование. JSON5 на выходе использует синтаксис строгого JSON. В .env путь `db.host` становится `db__host`. В INI первый уровень объектов становится секциями, более глубокие пути соединяются точками. Массивы используют индексы. В обоих плоских форматах значения становятся строками, обратное восстановление вложенности по разделителю не выполняется. При совпадении имён, пустых коллекциях и неподдерживаемых значениях преобразование останавливается.
+For .env, use the variable name. For INI, use a path such as `database.host`. In SOPS, both formats use double-quoted JSON strings for editing. To encrypt .env, use `NAME=value` entries without `export`, the reserved `sops_` prefix or literal multiline values. Use `\n` for a newline.
 
-При включённом SOPS преобразование требует ключ age. Для уже зашифрованного файла нужен один совпадающий получатель. Результат шифруется заново без исключений. JSON5 не поддерживает шифрование.
+Choose a target format and click **Convert**. For an existing file, the result opens in a new untitled tab. In an untitled tab, conversion replaces the text after confirmation. The original disk file stays unchanged. Conversion drops comments and formatting.
 
-## Проекты
+- JSON5 output uses strict JSON syntax.
+- In .env, `db.host` becomes `db__host`.
+- In INI, top-level objects become sections. Deeper paths use dots.
+- Arrays use indexes. Both flat formats turn values into strings. Converting back does not reconstruct nesting from separators.
+- Name collisions, empty collections and unsupported values stop conversion.
 
-Проект можно выбрать под логотипом сразу после запуска. Главная показывает его описание и количество записей и файлов. В «Моих секретах» новые записи получают выбранный проект. В SOPS список путей и доступные ключи age ограничены проектом. Из контейнера в SOPS передаётся только выбранный ключ. Штатные внешние источники ключей SOPS действуют независимо от этого фильтра.
+With SOPS enabled, conversion requires an age key. An encrypted file must have a single matching recipient. Studio re-encrypts the result without exclusions. JSON5 does not support encryption.
 
-«Без проекта» показывает секреты и пути SOPS без привязок. В режиме «Все проекты» можно оставить поле проекта пустым. При снятии последней привязки запись или файл автоматически появится в «Без проекта». Счётчики записей видны после разблокировки. При выборочном экспорте «Без проекта» можно выбрать отдельно или вместе с другими проектами.
+## Projects
 
-В меню «Управление проектами» можно менять название, описание, цвет, список записей и файлов. Запись можно включить в несколько проектов, а файл принадлежит только одному проекту. Создание проекта открывается в диалоге и сохраняет текущий экран и выбор проекта. Для удаления нажмите корзину в списке проектов. Выберите, куда перенести секреты и пути SOPS, или оставьте «Без проекта». В этом случае туда попадут только записи и пути без других привязок. Если снять флажок «Перенести содержимое», Studio безвозвратно удалит секреты и сохранённые пути, принадлежащие только этому проекту. Файлы на диске и общие записи сохранятся. Для подтверждения введите точное название проекта с учётом регистра. При закрытом контейнере для удаления содержимого или переноса в другой проект нужен мастер-пароль. Последний выбор сохраняется при блокировке и перезапуске. Для редактирования связей с секретами откройте контейнер.
+Select a project below the logo at startup. Home shows its description and entry and file counts. New entries in My secrets inherit the selected project. SOPS paths and available age keys are filtered by project. Studio passes only the selected vault key to SOPS. SOPS's own external key sources operate independently of this filter.
 
-## Мои секреты
+**No project** shows unassigned secrets and SOPS paths. In **All projects**, you can leave the project field blank. Removing the last assignment moves an entry or file to No project. Entry counts appear after unlocking. You can include No project alone or alongside other projects in a selective export.
 
-Выберите тип записи при создании. В карточке доступны логин и пароль, токен / API-ключ, SSH-ключ, age (SOPS) или защищённая заметка. Обычная заметка видна при выборе записи после разблокировки. Защищённую заметку и каждое секретное поле можно показать или скопировать отдельно. Все поля шифруются в контейнере.
+Use **Manage projects** to edit names, descriptions, colors, entries and files. An entry can belong to several projects. A file belongs to at most one. Creating a project in the dialog preserves your current screen and selection. Unlock the vault to edit entry assignments. Studio remembers the last project across locks and restarts.
 
-Если есть несохранённые изменения, Studio запросит подтверждение при выходе из редактора. «Да» продолжает действие без сохранения, «Нет» оставляет черновик открытым. При автоматической блокировке и блокировке компьютера Studio сразу закрывает доступ к секретам и сбрасывает черновик.
+To delete a project, click its trash icon. Choose where to move secrets and SOPS paths or keep **No project**, which receives only items without other assignments. Clearing **Transfer contents** permanently deletes secrets and saved paths exclusive to that project. Shared entries and disk files remain. Confirm by typing the exact case-sensitive project name. If the vault is locked, deleting contents or moving them to another project requires the master password.
 
-Справа от поиска переключайтесь между видами «Таблица» и «Дерево». Оба представления используют один поиск и фильтры. В таблице под проектом видно имя папки, а при наведении — полный путь. В дереве раскрывайте проекты и папки, чтобы найти запись. Цифра рядом с папкой показывает число найденных записей с учётом вложенных папок.
+## My secrets
 
-Чтобы создать папку, нажмите значок папки с плюсом в заголовке. Выберите проект, родительскую папку и введите имя. Для новой записи по кнопке «+» Studio подставит выбранную в дереве папку. Чтобы переименовать папку, переместить её или создать подпапку, выберите её в дереве и воспользуйтесь кнопками над списком или контекстным меню. При удалении ветки все записи перемещаются к её родителю или в корень проекта.
+Choose the entry type when you create it. The card supports login and password, token or API key, SSH key, age (SOPS) key and secure note. An ordinary note appears when you select an entry after unlocking. You can independently reveal or copy a secure note and each secret field. The vault encrypts all fields.
 
-В редакторе выберите проект и папку либо оставьте «Без проекта». Для общей записи можно указать отдельную папку в каждом проекте через значок папки «Размещение записи» в карточке. Названия папок, их иерархия и расположение записей хранятся в зашифрованном контейнере.
+Studio asks before you leave the editor with unsaved changes. **Yes** continues without saving. **No** keeps the draft open. An idle lock or computer lock immediately blocks access to secrets and discards the entry draft.
 
-Список открывается без выбранной записи. Нажмите строку, чтобы открыть карточку. В узком окне карточка заменяет список, в широком она открывается справа. Крестик возвращает к списку с тем же поиском и страницей. Во время редактирования можно искать и сортировать записи. При переходе к другой записи Studio спросит, можно ли отбросить несохранённые изменения. Полоска показывает цвет проекта. Нажмите заголовок «Название», «Проект» или «Тип» для сортировки всех найденных записей. Повторное нажатие меняет направление. Внизу таблицы можно выбрать 20, 50 или 100 записей на страницу. Нажмите значок копирования в строке и выберите нужное поле. В карточке защищённые поля скрыты за маской фиксированной длины. Значок глаза показывает или скрывает значение.
+### One-time codes
 
-Откройте карточку записи или наведите указатель на строку таблицы. Ctrl+C копирует пароль, токен или API-ключ, Ctrl+Shift+C — логин, Ctrl+U — содержимое поля «Сервис / URL». Если поле пустое, буфер обмена не изменится. При выделении текста в поле Ctrl+C копирует выделенный фрагмент.
+In a **Username and password** entry, paste the site's Base32 setup key into **OTP key** and save. Studio supports six-digit TOTP with SHA-1 and a 30-second period. The open card shows the code and a countdown ring. Copy the current code using the button next to it or the row's copy menu.
 
-Ctrl+E открывает запись для редактирования, Ctrl+D добавляет её в избранное или убирает из него. Для этих команд и копирования строка под указателем имеет приоритет перед открытой карточкой. В редакторе Ctrl+D меняет флажок «Избранное» до сохранения записи.
+Leave the key blank when editing to keep the existing key. Choose **Remove OTP key** to remove it from the current entry. Earlier keys remain in the encrypted entry history until those versions are deleted. Only the encrypted Studio archive (`.skopka`) includes OTP keys.
 
-Ctrl+N открывает выбор типа новой записи. Ctrl+G открывает генератор паролей в списке, карточке или редакторе логина. Ctrl+S сохраняет запись. Esc закрывает карточку. Если есть несохранённые изменения, Studio запросит подтверждение.
+### Views and folders
 
-Справа от поиска можно включить «Избранное». В фильтрах типов и проектов можно отметить несколько пунктов. Внутри фильтра достаточно совпадения с любым выбранным пунктом. Фильтры работают вместе. Если в боковой панели выбран проект или «Без проекта», локальный выбор проектов недоступен. «Включая связанные» добавляет прямые связи выбранных проектов. У связанных записей сохраняется собственное название проекта. В режиме «Все проекты» без локального выбора все записи уже доступны.
+Switch between **Table** and **Tree** to the right of search. Both share the same search and filters. The table shows the folder name below the project. Hover for the full path. In the tree, expand projects and folders to find an entry. Each folder count includes matching entries in its subfolders.
 
-Теги общие для всех проектов и хранятся внутри зашифрованного контейнера. Начните вводить тег и выберите подсказку или нажмите Enter. Запятая, точка с запятой и перенос строки разделяют теги. Регистр при поиске и удалении дубликатов не учитывается. В таблице видны первые два тега, наведите курсор на «+N» для просмотра остальных. Фильтр показывает записи хотя бы с одним из выбранных тегов и работает вместе с поиском, типом записи и избранным.
+Click the folder with a plus sign in the header to create a folder. Choose a project and parent folder and enter a name. When you add an entry with **+**, Studio uses the folder selected in the tree. Select a folder and use the toolbar or context menu to rename it, move it or create a subfolder. Deleting a branch moves its entries to its parent or the project root.
 
-Для логина можно сгенерировать пароль длиной от 12 до 128 символов. Выберите группы символов и при необходимости исключите похожие знаки. В редакторе значки генерации и показа находятся внутри поля пароля или токена. «Применить» переносит пароль из диалога в редактор. Генератор в заголовке «Мои секреты» позволяет скопировать пароль или открыть новую запись «Логин и пароль» с заполненным полем пароля. Запись сохраняется только после явного нажатия «Сохранить запись». Для токена генератор создаёт 32 случайных байта в шестнадцатеричном виде. Такой токен подходит для собственных сервисов. Токены внешних сервисов выдаёт сам сервис.
+In the editor, choose a project and folder or leave the entry under **No project**. For a shared entry, use the folder icon on the card to choose a separate location in each project. The encrypted vault stores folder names, hierarchy and entry locations.
 
-В меню «+» или «Создать связанную» выберите тип записи. Для SSH выберите Ed25519, RSA-4096, ECDSA P-256 или «Импорт из файла…». Для age (SOPS) доступны генерация X25519 и импорт одного ключа X25519. Ключи сразу появятся в черновике. Тип записи фиксирован. Чтобы добавить запись в контейнер, нажмите «Сохранить запись».
+The list starts with no selection. Click a row to open its card. The card replaces the list in a narrow window and opens on the right in a wider window. Close it to return to the same search and page. You can search and sort while editing. Switching entries prompts you to discard unsaved changes.
 
-При повторном импорте SSH или age Studio предложит открыть уже существующую запись. Для импорта выберите приватный ключ (до 1 МБ). Studio запросит пароль защищённого файла, расшифрует ключ и поместит его в карточку без исходной парольной фразы. Исходный файл не меняется. При копировании приватного ключа из контейнера вы получаете ключ без пароля.
+A strip shows the project color. Click **Name**, **Project** or **Type** to sort all matches. Click again to reverse the order. The table footer lets you choose 20, 50 or 100 rows per page. Use a row's copy icon to choose a field. Secret fields on the card use a fixed-length mask. Click the eye to reveal or hide a value.
 
-Для age нужен `age-keygen`, а для файлов age с парольной защитой также `age` с поддержкой `-j` и `age-plugin-batchpass`. Инструменты ищутся рядом с приложением, в Linux также в `/usr/local/bin` и `/usr/bin`. Для защищённых файлов age пароль передаётся через переменную окружения дочернего процесса `AGE_PASSPHRASE`. Для SSH обработка выполняется внутри Studio через SSH.NET. Расшифрованный ключ не записывается во временный файл.
+### Entry shortcuts
 
-Кнопки со стрелкой в полях ключей сохраняют публичный и приватный ключи в отдельные файлы. Для приватного ключа по умолчанию включена защита новым паролем. Защищённый SSH-ключ записывается в формате OpenSSH, а age — в текстовом формате age с парольным шифрованием. Можно явно выбрать «Сохранить без пароля». Studio создаёт новый файл и не заменяет существующий. Для приватных ключей в Linux используются права 0600, в Windows — разрешения текущего пользователя. При импорте Studio предлагает название из имени файла. Проверьте проект и нажмите «Сохранить запись».
+Open an entry card or point to a table row. For copying, editing and favorites, the row under the pointer takes precedence over the open card. Copying an empty field leaves the clipboard unchanged. Ctrl+C copies selected text when a field has a selection.
 
-В карточке GitLab нажмите «Создать связанную» для нового токена или «Выбрать существующие» для подключения уже сохранённого SSH-ключа. Связи видны с обеих сторон. Один дочерний секрет можно привязать к нескольким родителям. Вложенность ограничена одним уровнем. Старые связи без указания направления остаются обычными связями. Удаление записи убирает связи с ней и сохраняет остальные записи. SOPS получает только приватные ключи типа age. В режимах «Все проекты» и «Без проекта» новые ключи age остаются без привязки.
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+C | Copy the password, token or API key |
+| Ctrl+Shift+C | Copy the username |
+| Ctrl+U | Copy Service / URL |
+| Ctrl+E | Edit the entry |
+| Ctrl+D | Toggle favorite status. In the editor this changes the checkbox until you save. |
+| Ctrl+N | Choose a new entry type |
+| Ctrl+G | Open the password generator from the list, card or login editor |
+| Ctrl+S | Save the entry |
+| Esc | Close the card, with confirmation for unsaved changes |
 
-При открытии старого контейнера Studio преобразует обычные записи в токены и добавляет записи age. При первой успешной разблокировке форматов SKOPKA01–03 Studio переносит проекты и пути в projects.json, затем сохраняет контейнер в формате SKOPKA04. Для открытия этого формата нужна обновлённая Studio. Перед сбросом старого контейнера откройте его для переноса проектов.
+### Filters and tags
 
-Светлая и тёмная темы переключаются в разделе «Настройки» внизу бокового меню. Выбор сохраняется между запусками.
+Turn on **Favorites** next to search. Select multiple types or projects to match any selected item within that filter. Studio combines the filters. Selecting a project or No project in the sidebar disables the local project filter. **Include linked** adds direct links from the selected projects. Linked entries keep their own project names. All projects with no local selection already includes every entry.
 
-## Экспорт и импорт
+Tags apply across projects and live in the encrypted vault. Start typing and choose a suggestion or press Enter. Separate tags with commas, semicolons or line breaks. Search and duplicate removal are case-insensitive. The table shows the first two tags. Hover over **+N** for the others. The tag filter matches at least one selected tag and combines with search, type and favorites.
 
-В настройках раздел «Перенос хранилища» доступен всегда. При выборе экспорта или импорта Studio предложит разблокировать контейнер или создать его, если он ещё не существует. После разблокировки выбранная операция откроется в отдельном окне. При выключенном тумблере «Выбранные проекты» экспортируются все записи. Включите его для выбора проектов по цвету и названию. Второй тумблер позволяет добавить связанные записи на один уровень. Из открытого раздела «Мои секреты» перенос доступен сразу. Экспорт создаёт новый файл `.skopka` с отдельным паролем от 12 символов. В него входят записи, связи, проекты, папки и пути SOPS. Файлы SOPS, локальный PIN и мастер-пароль в архив не входят. Экспорт всех проектов включает записи без проекта. Для выбранных проектов можно добавить прямые связи. Дополнительные записи будут доступны через карточки и «Все проекты», без переноса чужих проектов.
+### Generate passwords, tokens and keys
 
-Для резервной копии выбирайте Skopka Studio (`.skopka`). При необходимости отдельно включите историю изменений. Для переноса одной записи нажмите значок экспорта в её карточке. Связанные записи и пути SOPS в такой файл не попадут.
+For a login, choose a password length of 12 to 128 characters and the character groups to include. You can exclude similar-looking characters. In the editor, the generate and reveal icons sit inside the password or token field. **Apply** transfers the result to the editor. The generator in the My secrets header lets you copy a password or start a new login entry with it. Click **Save entry** to store the entry.
 
-Для обмена доступны JSON, YAML и CSV со структурой Studio, а также Bitwarden JSON. Переносятся текущие значения и основной проект. Дополнительные проекты, связи, история, даты создания и изменения и пути SOPS не переносятся. В Bitwarden логины остаются логинами, а токены и ключи записываются как защищённые заметки с дополнительными полями. При чтении личного JSON Bitwarden поддерживаются логины с первым URL, защищённые заметки, SSH и поля Studio. Вложения, TOTP и сторонние дополнительные поля не переносятся. Карты, удостоверения и зашифрованный JSON Bitwarden не поддерживаются.
+The token generator produces 32 random bytes in hexadecimal for your own services. External services issue their own tokens.
 
-**KeePass (.kdbx)**. Для новой базы задайте отдельный пароль. При импорте поддерживается пароль без ключевого файла. Для переноса всей базы в один проект выберите «Существующий проект» или «Новый проект» и оставьте включённым «Сохранить иерархию папок». Группы, включая пустые, станут папками, записи из корня базы попадут в корень проекта. В режиме «Проекты из файла» верхние группы станут проектами, вложенные — папками, а корневые записи останутся без проекта. При экспорте в KDBX проекты становятся верхними группами, папки — вложенными группами. Для общей записи используется основной проект. Стандартные поля KeePass используются для названия, логина, пароля, URL и заметки, дополнительные свойства Studio сохраняются в полях Studio.*. Записи без пароля импортируются как защищённые заметки, если в них есть текст заметки. Для записей без названия Studio формирует имя из слова KeePass и первых восьми символов идентификатора. Записи без пароля и заметки с заполненным логином или URL импортируются как «Логин и пароль». Пароль остаётся пустым, его можно добавить позже. Studio пропускает записи, у которых пусты все четыре поля — логин, URL, пароль и заметка. В предпросмотре для каждой пропущенной записи видны название, исходная группа KeePass, начало идентификатора и причина пропуска. Совпадения по идентификатору и ключу age отмечаются отдельно. При повторном импорте в режиме «Дополнить хранилище» Studio сравнивает записи по UUID. В разделе «Записи с отличиями» можно отдельно выбрать логин, пароль, URL и заметку. Для защищённой заметки можно обновить её текст. В предпросмотре значения Studio и KeePass показаны рядом. Пароли и текст защищённых заметок скрыты. Значок глаза раскрывает значение только в своей колонке. При переключении на другое окно раскрытые значения снова скрываются. Все флажки по умолчанию сняты. Пометка «очистить» означает, что в KeePass поле пустое. Пустой пароль из KeePass никогда не стирает локальный. Для каждой обновлённой записи Studio сохраняет одну предыдущую версию в истории. Если есть записи с четырьмя пустыми полями, доступен только режим «Дополнить хранилище». Корзина, история, вложения и сторонние дополнительные поля не переносятся.
+Choose a type from **+** or **Create linked entry**. For SSH, select Ed25519, RSA-4096, ECDSA P-256 or **Import from file…**. For age (SOPS), generate an X25519 key or import a single X25519 key. Keys appear in the draft immediately. The entry type is fixed. Click **Save entry** to add it to the vault.
 
-**dotenv (.env)**. Экспортируются только названия и основные значения. Символы вне A–Z, a–z, цифр и подчёркивания заменяются подчёркиваниями. Для полностью нелатинских имён без цифр используется SECRET_ с идентификатором. Совпадающие имена блокируют экспорт. Импорт поддерживает export, комментарии, кавычки и многострочные строки, не выполняет команды и не подставляет переменные. Пустые значения и повторяющиеся имена не поддерживаются. Каждая переменная создаёт токен в выбранном проекте или без проекта.
+### Import and save keys
 
-**SOPS**. Выберите ключ age из активного проекта. Экспорт создаёт зашифрованный .sops.json с карточками Studio. Для восстановления храните приватный ключ отдельно. При импорте Studio ищет соответствующий ключ age в выбранном проекте. Обычные файлы SOPS YAML и JSON с ключами age преобразуются в токены с именами по пути (например, app.tokens.0). Для редактирования файла без импорта используйте раздел «Конфигурация».
+When you import a duplicate SSH or age key, Studio offers to open the existing entry. Choose a private key file up to 1 MB. For a protected key, Studio asks for its passphrase, decrypts it and places the key on the card without the original passphrase. The source file stays unchanged. **Copying a private key from the vault gives you a key without a passphrase.**
 
-По умолчанию Studio помещает JSON, YAML, CSV, Bitwarden JSON и .env в ZIP AES-256 с отдельным паролем. Для совместимости с 7-Zip используйте длинный пароль из символов ASCII. Для импорта ZIP нужен один зашифрованный файл объёмом до 16 МБ. Для передачи в другую программу может потребоваться распаковка. Отключение защиты требует подтверждения. Открытый файл содержит пароли и приватные ключи в читаемом виде.
+Age requires `age-keygen`. Passphrase-protected age files also require `age` with `-j` support and `age-plugin-batchpass`. Studio looks next to the application and, on Linux, also in `/usr/local/bin` and `/usr/bin`. For protected age files, Studio passes the password to the child process in `AGE_PASSPHRASE`. SSH.NET handles SSH keys inside Studio. Studio does not write the decrypted key to a temporary file.
 
-В окне «Импорт хранилища» выберите, куда импортировать записи. По умолчанию Studio использует «Проекты из файла» и сопоставляет проекты внешних форматов по имени. Чтобы объединить записи в одном проекте, выберите существующий проект или введите название нового. В этом режиме доступно только дополнение, а пути SOPS из архива Studio не переносятся. Если снять флажок «Сохранить иерархию папок», новые записи попадут в корень соответствующего проекта. Названия проектов хранятся без шифрования.
+The arrow buttons save public and private keys to separate files. Private keys use a new passphrase by default. Studio writes protected SSH keys in OpenSSH format and age keys in the passphrase-encrypted age text format. You can explicitly choose **Save without a password**. Studio creates a new file and refuses to overwrite an existing one. Private keys use mode 0600 on Linux and permissions for the current user on Windows. On import, Studio suggests a name from the file name. Check the project and click **Save entry**.
 
-Studio определяет формат по содержимому и перед записью показывает назначение, число добавляемых записей и папок, версий и совпадений. Отмена на этапе предпросмотра оставляет хранилище и список проектов без изменений.
+### Relationships and older vaults
 
-На другом устройстве создайте или откройте контейнер, затем выберите «Импорт». В режиме дополнения Studio сохраняет локальные записи с совпадающими UUID, кроме полей, выбранных для обновления из KeePass. Одинаковые приватные ключи age объединяются. Привязки пропущенных записей к проектам, папкам и другим записям можно восстановить по отдельному подтверждению после проверки списка изменений. При совпадении имён разных проектов к импортированному названию добавляется номер. Режим замены удаляет секреты и папки всех проектов и восстанавливает их из файла. Оба режима сохраняют локальные проекты, пути, мастер-пароль и PIN.
+For example, on a GitLab card, choose **Create linked entry** for a new token or **Select existing entries** to link a saved SSH key. Both cards show the link. A child secret can have several parents. Nesting is limited to one level. Older links without a direction remain ordinary links. Deleting an entry removes its links and preserves the other entries. Studio passes only age private keys to SOPS. New age keys created in All projects or No project stay unassigned.
 
-## Локальный API
+When opening an older vault, Studio converts ordinary entries to tokens and adds age entries. The first successful unlock of SKOPKA01–03 moves projects and paths to `projects.json` and saves the vault as SKOPKA04. This format requires an updated Studio. Open an older vault before resetting it to migrate the projects.
 
-Включите «Настройки» → «Безопасность» → «Локальный API». Если настроен PIN Studio, подтвердите включение текущим PIN. Хранилище при этом остаётся в прежнем состоянии. Studio запоминает включение API и выбор категорий. После перезапуска API запускается вместе с приложением. Первый запрос в разрешённой категории при закрытом хранилище вызовет окно ввода мастер-пароля. Разрешения процессам при выходе сбрасываются. При отключении все разрешения отзываются без запроса PIN.
+Choose the light or dark theme in Settings at the bottom of the sidebar. Studio remembers your choice between launches.
 
-После включения доступны отдельные переключатели для паролей и токенов, значений SOPS, публичных и приватных ключей SSH и age. Выдача приватных ключей по умолчанию выключена и требует подтверждения **каждого** запроса. Для остальных категорий при подтверждении выберите срок доступа для процесса и проекта. Можно разрешить один запрос, 15 минут, 1, 2, 4 или 8 часов либо доступ до конца сеанса. По умолчанию выбраны 2 часа. Перед подтверждением сверьте PID и путь к приложению. Если хранилище закрыто, Studio сначала попросит разблокировать его.
+## Export and import
 
-[Пример на Python для Windows, Linux и macOS и описание протокола для других клиентов](docs/local-api.md)
+Vault transfer is always available in Settings. Choosing export or import prompts you to unlock the vault or create one if needed. The chosen operation then opens in a separate window. You can also start a transfer directly from My secrets.
 
-### Подстановка пароля в Chrome и Edge на Windows
+Export includes all entries unless you turn on **Selected projects**. Choose projects by color and name. A second switch includes directly linked entries one level deep. A full export includes unassigned entries. When exporting selected projects, you can include direct links without importing unrelated projects. These additional entries remain accessible from cards and All projects.
 
-В расширении **0.6.0** добавлены поиск по аккаунтам, генератор паролей, индикатор состояния и сохранение пароля по кнопке в поле. Для записи в хранилище, индикатора и автоподстановки из системного трея используйте Studio из той же сборки. [Как сохранить или обновить пароль](browser/README.md#сохранение-и-обновление).
+### Backups and single entries
 
-В сборке с папкой `browser\extension` включите «Локальный API», «Пароли и токены» и «Расширение для Chrome и Edge». [Загрузите расширение из папки](browser/README.md). Укажите полный HTTPS-адрес в поле «Сервис / URL» записи. Нажмите значок Studio на панели браузера и разрешите доступ к сайту. Теперь при нажатии на поле логина справа появится значок Studio. Нажмите его, чтобы запросить доступ или выбрать аккаунт. В Studio сверьте адрес и перечень записей, выберите «До конца сеанса» и нажмите «Разрешить». Единственный аккаунт или отмеченный звездой подставится автоматически при следующих открытиях сайта. Вариант «Один раз» не включает автоподстановку. Блокировка Studio завершает сеанс.
+For backups choose Skopka Studio (`.skopka`). Export creates a new encrypted file with a separate password of at least 12 characters. It contains entries, links, projects, folders and SOPS paths. The actual SOPS files, local PIN and master password stay out of the archive. Enable history separately if needed.
 
-### PowerShell в Windows
+Use the export icon on a card to transfer a single entry. This excludes linked entries and SOPS paths.
 
-Откройте PowerShell под тем же пользователем, в том же сеансе Windows и с тем же уровнем прав. Для установленной версии с обычным путём выполните
+### Exchange formats
+
+Studio supports its own JSON, YAML and CSV layouts plus Bitwarden JSON. They transfer current values and the primary project. Additional projects, links, history, creation and modification dates and SOPS paths are omitted.
+
+**Bitwarden JSON.** Login entries remain logins. Tokens and keys become secure notes with additional fields. Studio reads personal Bitwarden JSON with logins and their first URL, secure notes, SSH keys and Studio fields. Attachments, TOTP and third-party custom fields are omitted. Cards, identities and encrypted Bitwarden JSON are unsupported.
+
+**KeePass (.kdbx).** Set a separate password for a new database. Import supports password authentication without a key file.
+
+- To put the entire database in one project, choose an existing or new project and keep **Keep folder hierarchy** enabled. Groups, including empty ones, become folders. Root entries go to the project root.
+- With **Projects from file**, top-level groups become projects, nested groups become folders and root entries remain unassigned.
+- On export, projects become top-level groups and folders become nested groups. Shared entries use the primary project. Standard KeePass fields store title, username, password, URL and note. Additional properties use `Studio.*` fields.
+- Entries with a note but no password become secure notes. If both are missing but the login or URL is present, Studio imports a login entry with an empty password that you can fill in later. For missing titles, Studio uses KeePass followed by the first eight characters of the ID.
+- Studio skips entries with an empty login, URL, password and note. The preview lists each skipped entry's title, source group, ID prefix and reason. Matches by ID and by age key are marked separately. If the file contains any entries with all four fields empty, only merge mode is available.
+- On repeated imports in merge mode, Studio compares UUIDs. For changed entries, choose the login, password, URL and note independently. You can also update secure note text. The preview shows Studio and KeePass values side by side. Passwords and secure notes start hidden. The eye reveals only its own column. Switching windows hides them again.
+- All update checkboxes start clear. A clear marker means that the KeePass field is empty. An empty KeePass password never erases a local password. Studio keeps one previous version per updated entry.
+- The recycle bin, history, attachments and third-party custom fields are excluded.
+
+**dotenv (.env).** Only names and primary values are exported. Characters outside A–Z, a–z, digits and underscores become underscores. Names with no Latin letters or digits use `SECRET_` followed by an ID. Duplicate names block export. Import supports `export`, comments, quotes and multiline strings without executing commands or expanding variables. Empty values and duplicate names are unsupported. Each variable creates a token in the selected project or under No project.
+
+**SOPS.** Choose an age key from the active project. Export creates an encrypted `.sops.json` file of Studio entries. Keep the private key separately for recovery. On import, Studio looks for a matching age key in the selected project. Ordinary SOPS YAML and JSON files encrypted with age become tokens named by path, such as `app.tokens.0`. Use Configuration to edit a file without importing it.
+
+### Archive protection and import preview
+
+By default, Studio puts JSON, YAML, CSV, Bitwarden JSON and .env exports in an AES-256 ZIP with a separate password. Use a long ASCII password for 7-Zip compatibility. ZIP import requires a single encrypted file up to 16 MB. Another program may require extracting it first. Disabling protection requires confirmation. **A plaintext export contains readable passwords and private keys.**
+
+In the import window, choose where entries should go. By default, Studio uses **Projects from file** and matches projects from external formats by name. To combine entries in one project, choose an existing project or name a new one. This destination supports merge only and excludes SOPS paths from Studio archives. Clear **Keep folder hierarchy** to put new entries at the project root. Project names are stored unencrypted.
+
+Studio detects the format by content and previews the destination, new entry and folder counts, versions and matches. Canceling at this stage leaves the vault and project list untouched.
+
+On another device, create or open a vault and select **Import**. Merge keeps local entries with matching UUIDs except for fields selected for update from KeePass. Identical age private keys are merged. Review the changes and confirm separately to restore project, folder and entry links for skipped entries. Studio appends a number to the imported name when distinct projects share a name.
+
+**Replace** removes secrets and folders from every project and restores them from the file. Both modes retain local projects, paths, the master password and PIN.
+
+## Local API
+
+Enable **Settings → Security → Local API**. If Studio has a PIN, confirm with your current PIN. This leaves the vault's lock state unchanged. Studio remembers the API setting and categories and starts the API with the app after a restart. The first interactive request in an allowed category prompts for the master password if the vault is closed. Process approvals reset on exit. Disabling the API revokes all approvals without a PIN prompt.
+
+Separate switches control passwords and tokens, SOPS values, and public and private SSH and age keys. Private key access is off by default and requires confirmation for **every request**. For other categories, choose a duration for the process and project. Allow a single request, 15 minutes, 1, 2, 4 or 8 hours, or the rest of the session. The default is 2 hours. Verify the PID and executable path before approving. Unlock the vault in Studio first if prompted.
+
+[Python example for Windows, Linux and macOS and protocol details for other clients](docs/local-api.md)
+
+### Browser autofill in Chrome and Edge on Windows
+
+Extension **0.6.1-beta.1** includes account search, password generation, a Studio status indicator and a button in the password field to save or update a login. **Requires Skopka Studio 0.1.0-beta.17 or later for Windows.** [Saving and updating passwords](browser/README.md#сохранение-и-обновление).
+
+In a build that includes `browser\extension`, enable **Local API**, **Passwords and tokens** and the **Chrome and Edge extension**. [Load the unpacked extension](browser/README.md). Enter the full HTTPS address in the entry's Service / URL field. Click the Studio toolbar icon and grant site access.
+
+Click the username field to see the Studio icon on the right. Click it to request access or choose an account. In Studio, review the site and entry list, select access until the end of the session and click **Allow**. On subsequent visits, Studio automatically fills the only account or the one marked with a star. One-time access does not enable automatic filling. Locking Studio ends the session.
+
+### PowerShell on Windows
+
+Open PowerShell as the same user, in the same Windows session and at the same privilege level. For the default installation, run
 
 ```powershell
 Import-Module "$env:LOCALAPPDATA\Programs\Skopka Studio\Skopka.Studio.psm1"
@@ -210,11 +295,11 @@ $PID
 $password = Get-SkopkaPassword -Project 'Work' -Name 'GitLab'
 ```
 
-В Portable укажите путь к модулю рядом с запущенным `Skopka.Studio.exe`. Нужны PowerShell 7 или Windows PowerShell 5.1 с разрешённой загрузкой локальных модулей и поддержкой `Add-Type`.
+For Portable, point to the module next to the running `Skopka.Studio.exe`. Use PowerShell 7 or Windows PowerShell 5.1 with local module loading and `Add-Type` enabled.
 
-Команда возвращает `SecureString`. Если нужны оба поля, используйте `$credential = Get-SkopkaCredential -Project 'Work' -Name 'GitLab'`. Результат можно передать в параметр `-Credential`. Освобождайте пароль после использования вызовом `$password.Dispose()` или `$credential.Password.Dispose()`.
+The command returns a `SecureString`. For both fields, use `$credential = Get-SkopkaCredential -Project 'Work' -Name 'GitLab'`. Pass the result to a `-Credential` parameter. Dispose of the password after use with `$password.Dispose()` or `$credential.Password.Dispose()`.
 
-Дополнительные команды модуля
+The module also supports these commands.
 
 ```powershell
 $token = Get-SkopkaToken -Project 'Work' -Name 'GitLab API'
@@ -223,65 +308,77 @@ $privateKey = Get-SkopkaPrivateKey -Project 'Work' -Name 'SSH'
 $dbPassword = Get-SkopkaSopsSecret -Project 'Production' -File 'Kubernetes' -Path 'database.password'
 ```
 
-- Публичный ключ возвращается строкой. Для токена, приватного ключа и поля SOPS результат имеет тип `SecureString`. Освобождайте его методом `.Dispose()` после использования.
-- Для SOPS прикрепите файл к проекту, включите SOPS и назначьте ключ age из этого проекта. Укажите метку или имя файла и точный путь к зашифрованному значению. Вместо `-Project` и `-File` можно передать `-FileId` из «Настройки файла» → «ID файла для API». Один запрос возвращает одно поле. В рамках разрешения можно читать другие зашифрованные поля файлов этого проекта.
-- Для `Get-SkopkaPassword` нужен непустой пароль. Для `Get-SkopkaCredential` нужен и логин. Просроченные записи недоступны.
-- Имена проекта и записи должны совпасть полностью без учёта регистра. Выбор проекта в интерфейсе не влияет на запрос. Для записей без проекта и совпадений в разных папках скопируйте ID из карточки. Команды для записей принимают `-Id` вместо `-Project` и `-Name`.
-- Сверьте путь к приложению, PID, проект и список категорий в окне Studio. «Один раз» разрешает только текущий запрос. При выборе другого срока разрешение охватывает все записи и файлы проекта в перечисленных категориях. Для записей «Без проекта» подтверждение действует на одну запись. Повторный запрос не продлевает срок. Закрытое хранилище нужно разблокировать в Studio. Скрипту не передаются мастер-пароль и PIN.
-- Все скрипты в том же процессе могут воспользоваться многоразовым разрешением. Сеанс заканчивается при завершении процесса, отключении API или выходе из Studio. Новый процесс запрашивает доступ заново. Выключение доступа отзывает разрешения на будущие запросы. Полученные ранее копии у скриптов останутся.
+- A public key is a string. Tokens, private keys and SOPS fields return a `SecureString`. Call `.Dispose()` after use.
+- For SOPS, attach the file to a project, enable SOPS and assign an age key from that project. Provide the file label or name and the exact encrypted field path. Alternatively, pass `-FileId` from the file settings in place of `-Project` and `-File`. Each request returns one field. An approval can cover other encrypted fields in files belonging to that project.
+- `Get-SkopkaPassword` requires a nonempty password. `Get-SkopkaCredential` also requires a login. Expired entries are unavailable.
+- Project and entry names must match in full, ignoring case. The current UI project selection has no effect on a request. For unassigned entries or matches in different folders, copy the ID from the card. Entry commands accept `-Id` instead of `-Project` and `-Name`.
+- Check the executable path, PID, project and categories in Studio. One-time approval covers only the current request. Other durations cover all entries and files in the project for the listed categories. For No project, consent covers one entry. Repeated requests do not extend the duration. Unlock a closed vault in Studio. The script never receives the master password or PIN.
+- All scripts in the same process can use a reusable approval. The session ends when the process exits, the API is disabled or Studio exits. A new process must request access again. Revocation affects future requests. Scripts retain any copies they already received.
 
-## Хранилище
+## Vault
 
-В «Настройки → Безопасность» можно включить «Предлагать разблокировку при возвращении». Если хранилище было открыто до блокировки компьютера или срабатывания таймера, при возвращении в Studio появится запрос PIN или мастер-пароля. Отмена оставляет хранилище закрытым. При ручной блокировке приглашение не появляется. По умолчанию опция выключена.
+Enable **Prompt to unlock on return** under **Settings → Security**. If the vault was open when you locked your computer or the idle timer expired, Studio prompts for the PIN or master password when you return. Cancel to leave it locked. Manual locks do not trigger this prompt. The option is off by default.
 
-Автоблокировка в разделе «Безопасность» срабатывает после 5, 15, 30 минут, 1 часа или 4 часов бездействия. Её можно отключить. Запросы через локальный API не считаются активностью в Studio.
+Set the idle lock to 5, 15 or 30 minutes, 1 hour or 4 hours, or disable it. Local API requests do not count as activity in Studio.
 
-Команды копирования Studio очищают буфер через 30 секунд или при блокировке, пока скопированная запись принадлежит приложению. Сторонние менеджеры буфера могут сохранять свои копии.
+Studio clears copied data after 30 seconds or on lock if it still owns the clipboard entry. Third-party clipboard managers may retain copies.
 
-Если контейнер изменился на диске во время работы, Studio остановит сохранение. До повторного открытия можно экспортировать снимок открытого сеанса через настройки. При ошибке сохранения черновиков разблокируйте хранилище в этом же процессе и сохраните правки до выхода.
+If the vault changes on disk during a session, Studio stops the save. Before reopening, you can export a snapshot of the open session from Settings. If saving drafts fails, unlock the vault in the same process and save your changes before exiting.
 
-В разделе «Настройки» → «Безопасность» включите PIN приложения. Введите от 4 до 8 цифр и повторите PIN на следующем шаге. После сохранения PIN можно подключить Windows Hello, если служба доступна для пользователя. Подключение и каждый вход через Hello требуют подтверждения в системном окне. При отмене доступен вход по PIN Studio. Windows Hello можно отключить той же кнопкой в настройках. В профиле пользователя файл `studio-pin.bin` хранит соль и проверочный хеш PIN. В Windows новые записи защищаются через DPAPI текущего пользователя. Если Studio просит подтверждение, введите весь PIN и нажмите Enter. В разделе «Настройки секретов» после ввода мастер-пароля можно включить «Использовать PIN для разблокировки». При запуске контейнер закрыт. С включённой опцией быстрая блокировка сохраняет уже открытый сеанс в памяти; с выключенной — закрывает контейнер. Полная блокировка и пять неверных попыток завершают доступ к секретам. Ранее настроенные PIN из 4 и 6 цифр продолжают работать. На Windows блокировка рабочего стола запускает быструю блокировку, на Linux Studio также отслеживает блокировку сеанса через systemd-logind.
+### PIN and quick unlock
 
-Файл `Skopka/Studio/vault.bin` располагается в системной папке LocalApplicationData текущего пользователя. В одном контейнере зашифрованы все записи, ключи age и связи секретов с проектами по UUID. В соседнем файле projects.json без шифрования сохраняются названия, описания, цвета, пути, история недавно открытых файлов, их форматы и выбранный проект. Сброс контейнера сохраняет этот файл. Версия формата задаёт PBKDF2-HMAC-SHA256 (600 000 итераций, случайная 16-байтовая соль) и AES-256-GCM (новый 12-байтовый nonce на запись, 16-байтовый тег). Разблокировка действует до ручной блокировки или закрытия окна. Для восстановления секретов и структуры проектов сохраните оба файла и мастер-пароль.
+In **Settings → Security**, enable the application PIN. Enter 4 to 8 digits and repeat them in the next step. If prompted for confirmation, enter the full PIN and press Enter. Existing four- and six-digit PINs still work.
 
-При вызове SOPS импортированные ключи передаются через окружение дочернего процесса, новое значение — через stdin. Во время работы ключи и раскрытые значения находятся в памяти приложения. Исходный файл импортированных ключей остаётся под управлением пользователя. Пути с символом `[` в имени ключа и многодокументные YAML-файлы пока не поддерживаются.
+After saving your PIN, you can enable Windows Hello if it is available for your user account. Enrollment and each Hello sign-in require confirmation in the system dialog. If you cancel, you can enter your Studio PIN. Use the same settings control to disable Hello. The user profile file `studio-pin.bin` contains a salt and PIN verification hash. New PIN records on Windows use DPAPI for the current user.
 
-### Быстрая блокировка в Windows
+In secret settings, enter your master password to enable PIN unlock. The vault starts closed. With PIN unlock enabled, a quick lock keeps the open session in memory. With it disabled, a quick lock closes the vault. A full lock or five incorrect attempts ends access to secrets. Locking the Windows desktop triggers a quick lock. On Linux, Studio monitors session locks through systemd-logind.
 
-Studio создаёт временный безымянный ключ RSA через Microsoft Platform Crypto Provider. Для проверки TPM выполняется шифрование и расшифрование случайных 32 байт с RSA-OAEP/SHA-256. Проверку можно запустить отдельно командой `dotnet run --project tests/Skopka.Smoke.csproj -- --windows-tpm`. При недоступности TPM для быстрой блокировки используется CryptProtectMemory.
+### Data on disk
 
-### Быстрая блокировка в Linux
+The vault file is `Skopka/Studio/vault.bin` under the current user's system LocalApplicationData directory. A single vault encrypts all entries, age keys and UUID-based project memberships. The adjacent `projects.json` stores project names, descriptions, colors, paths, recent file history, file formats and the selected project **without encryption**. Resetting the vault preserves this file.
 
-При доступе текущего пользователя к TPM 2.0 через `/dev/tpmrm0` Studio создаёт временный ключ RSA-2048 внутри TPM и шифрует ключ контейнера с помощью RSA-OAEP/SHA-256. После правильного PIN операция расшифрования выполняется внутри TPM. Полная блокировка освобождает объекты TPM. PIN проверяет приложение. При недоступном TPM или адаптере Studio использует связку ключей процесса Linux и предупреждает об этом при настройке учётных данных.
+The vault format specifies PBKDF2-HMAC-SHA256 with 600,000 iterations and a random 16-byte salt, and AES-256-GCM with a fresh 12-byte nonce per write and a 16-byte tag. The session remains open until Studio locks or exits. To recover both secrets and project structure, keep both files and your master password.
 
-Для сборки Linux-версии с адаптером на Ubuntu нужны GCC и `libtss2-dev`. Собирайте на Linux для целевой архитектуры либо укажите кросс-компилятор через `TpmCompiler` и установите целевые библиотеки TPM2-TSS. Адаптер `libskopka-tpm2.so` поставляется рядом со Studio. Для запуска аппаратного режима нужны библиотеки ESAPI, загрузчик TCTI и транспорт TCTI device. Сборка с `-p:BuildLinuxTpm=false` использует связку ключей ядра.
+When invoking SOPS, Studio passes imported keys through the child process environment and new values through standard input. Keys and revealed values are in application memory during use. You remain responsible for the original key files. Key names containing `[` and multi-document YAML files are currently unsupported.
 
-## Проверка
+### Quick lock on Windows
 
-Добавьте `sops`, `age-keygen` и `ssh-keygen` в PATH, положите `age-keygen.exe` рядом с тестовым приложением в Windows и выполните:
+Studio creates a temporary unnamed RSA key through Microsoft Platform Crypto Provider. To test the TPM, it encrypts and decrypts 32 random bytes with RSA-OAEP/SHA-256. Run the check separately with `dotnet run --project tests/Skopka.Smoke.csproj -- --windows-tpm`. If the TPM is unavailable, quick lock uses CryptProtectMemory.
+
+### Quick lock on Linux
+
+If the current user has access to a TPM 2.0 through `/dev/tpmrm0`, Studio creates a temporary RSA-2048 key inside the TPM and encrypts the vault key with RSA-OAEP/SHA-256. Studio verifies the PIN. After a successful check, decryption takes place inside the TPM. A full lock releases TPM objects. If the TPM or its adapter is unavailable, Studio uses the Linux process keyring and warns you during credential setup.
+
+On Ubuntu, building with the TPM adapter requires GCC and `libtss2-dev`. Build on Linux for the target architecture or set `TpmCompiler` to a cross-compiler and install the target TPM2-TSS libraries. The adapter `libskopka-tpm2.so` ships alongside Studio. Hardware mode requires the ESAPI libraries, TCTI loader and TCTI device transport. Building with `-p:BuildLinuxTpm=false` uses the kernel keyring.
+
+## Tests
+
+Add `sops`, `age-keygen` and `ssh-keygen` to PATH. On Windows, place `age-keygen.exe` next to the test application. Run the smoke tests from the project root.
 
 ```sh
 dotnet run --project tests/Skopka.Smoke.csproj
 ```
 
-Тест создаёт одноразовый ключ и файл, повторно открывает хранилище, проверяет отказ при неверном пароле, изменяет строку и число, расшифровывает итог отдельным процессом SOPS и проверяет обработку внешней правки.
+The test creates a disposable key and file, reopens the vault, checks that a wrong password is rejected, edits a string and a number, decrypts the result in a separate SOPS process and verifies how Studio handles external edits.
 
-## macOS (экспериментальная поддержка)
+## macOS (experimental)
 
-Для сборки на macOS 14+ установите .NET 10 SDK и Xcode Command Line Tools, затем выполните `bash scripts/macos.sh` из корня проекта. Скрипт определит архитектуру, проверит скачанные SOPS 3.13.3 и age 1.4.0, запустит тесты с временным контейнером и создаст автономное приложение и образ в `bin/Skopka-Studio-osx-arm64.dmg` либо `bin/Skopka-Studio-osx-x64.dmg`. PKG и ZIP с приложением сохраняются в bin/dist/<версия>/. Обе сборки запускаются через GitHub Actions → macOS packages → Run workflow → `both`. Пакеты x64 и ARM64 собираются на Intel. Готовый ZIP для Apple Silicon из ветки `main` проверяется отдельно в [macOS ARM64 native tests](.github/workflows/macos-arm64-tests.yml). Доступность ARM64-раннера не влияет на упаковку. [Как повторить проверку](docs/distribution.md#проверка-на-apple-silicon). При сборке только C# из Windows отсутствует нативная библиотека libstudio-mac.dylib.
+On macOS 14 or later, install the .NET 10 SDK and Xcode Command Line Tools. Run `bash scripts/macos.sh` from the project root. The script detects the architecture, verifies the downloaded SOPS 3.13.3 and age 1.4.0 tools, runs tests with a temporary vault for native builds and creates a self-contained application and disk image in `bin/Skopka-Studio-osx-arm64.dmg` or `bin/Skopka-Studio-osx-x64.dmg`. The PKG and application ZIP go to `bin/dist/<version>/`.
 
-Ключ открытого контейнера защищается временным ключом Apple Security. При быстрой блокировке Studio запрашивает Secure Enclave и при недоступности использует программный ключ. При настройке PIN или мастер-пароля Studio проверяет доступность аппаратной защиты. Touch ID можно включить после настройки PIN. При первом открытии и после полной блокировки нужен мастер-пароль. SSH-агент использует SSH_AUTH_SOCK либо сокет Bitwarden. Для неизвестных агентов доступно только чтение.
+To build both architectures, choose **GitHub Actions → macOS packages → Run workflow → both**. Both x64 and ARM64 packages are built on Intel. The [macOS ARM64 native tests](.github/workflows/macos-arm64-tests.yml) check the Apple Silicon ZIP from `main` separately. Packaging can finish even if an ARM64 runner is unavailable. [Repeat the native check](docs/distribution.md#проверка-на-apple-silicon). Building only the C# code on Windows omits the native `libstudio-mac.dylib` library.
 
-Подпись локальная (ad hoc), без Developer ID и нотариального заверения. Перед распространением проверьте на физическом Mac создание временного контейнера, включение и отмену Touch ID, блокировку экрана, сон, смену пользователя, полную блокировку и повторный запуск. Уведомление com.apple.screenIsLocked зависит от версии macOS. До проверки используйте ручную блокировку перед уходом от устройства.
+A temporary Apple Security key protects the open vault key. Quick lock requests the Secure Enclave and falls back to a software key if unavailable. Studio checks for hardware protection during PIN or master password setup. Enable Touch ID after setting a PIN. The first unlock and the first unlock after a full lock require the master password. SSH agent support uses `SSH_AUTH_SOCK` or the Bitwarden socket. Unknown agents are read-only.
 
-## Проверка обновлений
+The application uses an ad hoc signature without Developer ID or notarization. Before distributing it, test temporary vault creation, Touch ID enrollment and cancellation, screen lock, sleep, user switching, full lock and restart on a physical Mac. The `com.apple.screenIsLocked` notification depends on the macOS version. Until you verify it, lock Studio manually before leaving your device.
 
-При запуске Studio в фоне проверяет GitHub Releases. Стабильная версия проверяет последний стабильный релиз, бета просматривает до 30 последних релизов, включая беты. Если обновлений нет или GitHub недоступен, окно не появляется.
+## Update checks
 
-При запуске и через «Настройки» → «О приложении» → «Проверить обновления» открывается один и тот же диалог. Проверка обновлений не требует сохранять файлы. Перед установкой Studio сохраняет черновики конфигураций в зашифрованном хранилище, включая позицию курсора. Для новых правок при необходимости откроется окно разблокировки. Если сохранить черновики не удалось, установка не начнётся. Редактирование карточки секрета нужно завершить отдельно.
+Studio checks GitHub Releases in the background at startup. Stable builds check the latest stable release. Beta builds examine up to 30 recent releases, including betas. The startup check stays silent if there is no update or GitHub is unavailable.
 
-В установленной версии нажмите «Установить». Studio скачает пакет во временную папку и сверит SHA-256 с данными GitHub. В Windows она также проверит подпись установщика по [сертификату Skopka](security/README.md). После запуска установщика Studio закроется. При отмене загрузки или ошибке окно приложения останется открытым. Если для вашей платформы нет пакета с контрольной суммой, Studio предложит ссылку на релиз.
+The same dialog appears at startup and through **Settings → About → Check for updates**. You can check without saving files. Before installing, Studio saves configuration drafts and cursor positions in the encrypted vault. For new changes, Studio prompts you to unlock if needed. If saving drafts fails, installation stops. Finish editing any secret entry separately.
 
-В Portable нажмите «Открыть на GitHub», скачайте архив со страницы новой версии и распакуйте его в отдельную папку. В обоих вариантах кнопка «Позже» откладывает обновление до следующего запуска.
+In an installed build, click **Install**. Studio downloads the package to a temporary directory and compares its SHA-256 digest with GitHub's data. On Windows it also checks the installer signature against the [Skopka certificate](security/README.md). Studio closes after the installer starts. Canceling the download or encountering an error leaves Studio open. If a package with a checksum is unavailable for your platform, Studio offers a link to the release.
 
-[Сборка и распространение](docs/distribution.md).
+In Portable, click **Open on GitHub**, download the new archive and extract it to a separate folder. In either build, **Later** defers the update until the next launch.
+
+[Build and distribution guide](docs/distribution.md)

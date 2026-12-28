@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -25,11 +26,9 @@ internal sealed partial class StudioWindow
         return help;
     }
 
-    private async Task ShowHelp()
+    private StackPanel ShortcutList()
     {
-        var dialog = PinWindow(Ui.Text("Справка"));
-        dialog.Width = 560;
-        var list = new StackPanel { Spacing = 7, Margin = new Thickness(0, 0, 16, 0) };
+        var list = new StackPanel { Spacing = 7 };
         void Group(string name)
         {
             var title = Label(Ui.Text(name), 17);
@@ -85,25 +84,91 @@ internal sealed partial class StudioWindow
         Shortcut("Enter / Esc", "Правка поля · применить или отменить");
         Shortcut("Tab / Shift+Tab", "В группе · следующее или предыдущее поле");
 
-        var docs = new HyperlinkButton
+        return list;
+    }
+
+    private async Task ShowHelp()
+    {
+        var dialog = PinWindow(Ui.Text("Справка"));
+        dialog.SizeToContent = SizeToContent.Manual;
+        dialog.CanResize = true;
+        dialog.MinWidth = 680;
+        dialog.MinHeight = 420;
+        dialog.Width = Math.Clamp(Bounds.Width - 48, 680, 850);
+        dialog.Height = Math.Clamp(Bounds.Height - 64, 420, 660);
+
+        var topics = HelpTopics();
+        var menu = new ListBox
         {
-            Content = Ui.Text("Онлайн-руководство"),
-            NavigateUri = new Uri(Ui.English ? "https://studio.skopka.ru/en/docs/" : "https://studio.skopka.ru/docs/"),
-            VerticalAlignment = VerticalAlignment.Center
+            SelectionMode = SelectionMode.AlwaysSelected, BorderThickness = default,
+            Background = Brushes.Transparent, Margin = new Thickness(10, 0, 6, 12)
         };
+        menu.Classes.Add("helpMenu");
+        ScrollViewer.SetHorizontalScrollBarVisibility(menu, ScrollBarVisibility.Disabled);
+        AutomationProperties.SetName(menu, Ui.English ? "Help topics" : "Разделы справки");
+        foreach (var topic in topics)
+        {
+            var title = Label(topic.Name, 14);
+            title.VerticalAlignment = VerticalAlignment.Center;
+            var item = new ListBoxItem { Content = Row(Glyph(topic.Icon), title), MinHeight = 40,
+                Padding = new Thickness(11, 6), Margin = new Thickness(0, 1, 4, 1), CornerRadius = new CornerRadius(8) };
+            AutomationProperties.SetName(item, topic.Name);
+            menu.Items.Add(item);
+        }
+        var caption = Label(dialog.Title!, 20);
+        caption.FontWeight = FontWeight.SemiBold;
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        var brand = Row(Mark(), caption);
+        brand.Margin = new Thickness(18, 19, 8, 19);
+        DockPanel.SetDock(brand, Dock.Top);
+        var sidebar = new Border { Child = new DockPanel { Children = { brand, menu } },
+            BorderThickness = new Thickness(0, 0, 1, 0) };
+        Paint(sidebar, Border.BackgroundProperty, "Canvas");
+        Paint(sidebar, Border.BorderBrushProperty, "Line");
+
+        var heading = Label("", 23);
+        heading.FontWeight = FontWeight.SemiBold;
+        heading.Margin = new Thickness(26, 20, 24, 18);
+        var viewer = new ScrollViewer
+        {
+            AllowAutoHide = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        viewer.Classes.Add("helpPane");
+        var docs = new HyperlinkButton { Content = Ui.Text("Онлайн-руководство") + " ↗",
+            Padding = new Thickness(0, 6), VerticalAlignment = VerticalAlignment.Center };
         Paint(docs, HyperlinkButton.ForegroundProperty, "AccentInk");
         var close = new Button { Content = Ui.Text("Закрыть"), IsCancel = true, IsDefault = true, MinWidth = 100,
             HorizontalContentAlignment = HorizontalAlignment.Center };
         ToolTip.SetTip(close, ShortcutTip(close.Content, "Esc"));
         close.Click += (_, _) => dialog.Close(true);
-        var heading = Label(Ui.Text("Горячие клавиши"), 23);
-        heading.FontWeight = FontWeight.SemiBold;
-        dialog.Content = new StackPanel { Margin = new Thickness(24), Spacing = 16, Children =
+        var footer = new Border { Child = Pair(docs, close, "*,Auto"), Padding = new Thickness(26, 14, 24, 14),
+            BorderThickness = new Thickness(0, 1, 0, 0) };
+        Paint(footer, Border.BorderBrushProperty, "Line");
+        DockPanel.SetDock(heading, Dock.Top);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        var page = new DockPanel { Children = { heading, footer, viewer } };
+        Paint(page, Panel.BackgroundProperty, "Surface");
+        Grid.SetColumn(page, 1);
+        dialog.Content = new Grid { ColumnDefinitions = new ColumnDefinitions("222,*"), Children = { sidebar, page } };
+
+        void SelectTopic()
         {
-            heading,
-            new ScrollViewer { Content = list, MaxHeight = Math.Clamp(Bounds.Height - 200, 300, 620) },
-            Pair(docs, close, "*,Auto")
-        }};
+            if (menu.SelectedIndex < 0) return;
+            var topic = topics[menu.SelectedIndex];
+            heading.Text = topic.Name;
+            docs.NavigateUri = topic.Guide;
+            ToolTip.SetTip(docs, topic.Guide.AbsoluteUri);
+            AutomationProperties.SetName(docs, $"{Ui.Text("Онлайн-руководство")} · {topic.Name}");
+            var content = topic.Summary == null ? ShortcutList() : HelpSummary(topic);
+            content.Margin = new Thickness(26, 2, 24, 24);
+            viewer.Content = content;
+            viewer.Offset = default;
+        }
+        menu.SelectedIndex = 0;
+        SelectTopic();
+        menu.SelectionChanged += (_, _) => SelectTopic();
+        dialog.Opened += (_, _) => menu.Focus();
         pinDialog = dialog;
         try { await dialog.ShowDialog<bool>(this); }
         finally { pinDialog = null; SetStatus(""); }

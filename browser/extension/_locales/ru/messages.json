@@ -20,7 +20,7 @@
   "updated": { "message": "Пароль обновлён в Studio." },
   "unchanged": { "message": "Этот пароль уже сохранён." },
   "notSaved": { "message": "Пароль не сохранён. Проверьте запрос в Studio." },
-  "description": { "message": "Создавайте, сохраняйте и подставляйте пароли через Skopka Studio на разрешённых HTTPS-сайтах." },
+  "description": { "message": "Создавайте и подставляйте пароли на разрешённых HTTPS-сайтах. Нужна Skopka Studio 0.1.0-beta.17 или новее для Windows." },
   "fill": { "message": "Заполнить из Skopka Studio" },
   "openAccounts": { "message": "Выбрать аккаунт Skopka Studio (Alt + ↓)" },
   "access": { "message": "Чтобы выбрать аккаунт для этого сайта, запросите доступ и подтвердите его в приложении Studio." },

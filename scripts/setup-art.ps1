@@ -18,28 +18,20 @@ foreach ($theme in $resources.'ResourceDictionary.ThemeDictionaries'.ResourceDic
     $name = $theme.Key.ToLowerInvariant()
     $canvas = [DrawingVisual]::new()
     $dc = $canvas.RenderOpen()
-    # Inno Setup uses a 164 x 314 panel. Render at 4x for high DPI displays.
+    # The wizard places the stage list over the solid middle of this panel.
     $dc.PushTransform([ScaleTransform]::new(4,4))
-    $bounds = [Rect]::new(0,0,164,314)
+    $bounds = [Rect]::new(0,0,208,500)
     $dc.PushClip([RectangleGeometry]::new($bounds))
     $dc.DrawRectangle($brush.Canvas, $null, $bounds)
-    $wash = [RadialGradientBrush]::new($brush.Tint.Color, $brush.Canvas.Color)
-    $wash.RadiusX = 0.8
-    $wash.RadiusY = 0.57
-    $dc.DrawRectangle($wash, $null, $bounds)
-
-    # The site's wave motif, laid out around the mark for a portrait panel.
     $ink = $brush.AccentInk.Clone()
-    $ink.Opacity = if ($dark) { 0.49 } else { 0.38 }
-    $pen = [Pen]::new($ink,0.55)
-    for ($i = 0; $i -lt 25; $i++) {
-        $top = "M-12,$(10+3*$i) C42,$(108-2*$i) 95,$(68+2*$i) 176,$(-24+3*$i)"
-        $bottom = "M-12,$(257+3*$i) C48,$(163+4*$i) 94,$(308-3*$i) 176,$(211+3*$i)"
-        $dc.DrawGeometry($null, $pen, [Geometry]::Parse("$top $bottom"))
+    $ink.Opacity = if ($dark) { 0.46 } else { 0.34 }
+    $pen = [Pen]::new($ink,0.7)
+    for ($i = 0; $i -lt 28; $i++) {
+        $wave = "M-12,$(440+3*$i) C60,$(339+5*$i) 124,$(503-3*$i) 220,$(382+4*$i)"
+        $dc.DrawGeometry($null, $pen, [Geometry]::Parse($wave))
     }
-
-    $dc.PushTransform([TranslateTransform]::new(39.6,120.2))
-    $dc.PushTransform([ScaleTransform]::new(0.8,0.8))
+    $dc.PushTransform([TranslateTransform]::new(25,30))
+    $dc.PushTransform([ScaleTransform]::new(0.44,0.44))
     $dc.DrawGeometry($brush.AccentInk, $null, $mark)
     $dc.Pop()
     $dc.Pop()
@@ -47,7 +39,7 @@ foreach ($theme in $resources.'ResourceDictionary.ThemeDictionaries'.ResourceDic
     $dc.Pop()
     $dc.Close()
 
-    $bitmap = [RenderTargetBitmap]::new(656,1256,96,96,[PixelFormats]::Pbgra32)
+    $bitmap = [RenderTargetBitmap]::new(832,2000,96,96,[PixelFormats]::Pbgra32)
     $bitmap.Render($canvas)
     $png = [PngBitmapEncoder]::new()
     $png.Frames.Add([BitmapFrame]::Create($bitmap))

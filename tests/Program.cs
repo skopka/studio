@@ -182,7 +182,7 @@ if (args is ["--isolated-x11"] && OperatingSystem.IsLinux() &&
     return;
 }
 
-if (args.Contains("--local-api") || args.Contains("--unlock-return"))
+if (args.Contains("--local-api") || args.Contains("--unlock-return") || args.Contains("--windows-help") || args.Contains("--otp"))
 {
     AppBuilder.Configure<WindowsLockCheck>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
     return;

@@ -20,7 +20,7 @@
   "updated": { "message": "Password updated in Studio." },
   "unchanged": { "message": "This password is already saved." },
   "notSaved": { "message": "Password not saved. Check the request in Studio." },
-  "description": { "message": "Generate, save and fill passwords with Skopka Studio on approved HTTPS sites." },
+  "description": { "message": "Generate, save and fill passwords on approved HTTPS sites. Requires Skopka Studio 0.1.0-beta.17 or later for Windows." },
   "fill": { "message": "Fill from Skopka Studio" },
   "openAccounts": { "message": "Choose a Skopka Studio account (Alt + ↓)" },
   "access": { "message": "To choose an account for this site, request access and approve it in the Studio app." },

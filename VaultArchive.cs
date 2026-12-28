@@ -192,11 +192,11 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
             Secrets.Any(e => e?.Title == null || e.Title.Id == Guid.Empty || !Enum.IsDefined(e.Title.Kind) ||
                 string.IsNullOrWhiteSpace(e.Title.Name) || e.Title.Project == null || e.Details == null ||
                 !ProjectSecret.HasContent(e.Title.Kind, e.Value, e.Details.Login, e.Details.Service) ||
-                e.Passphrase == null || e.PrivateNote == null ||
+                e.Passphrase == null || e.PrivateNote == null || !Totp.ValidFor(e.Title.Kind, e.TotpKey) ||
                 e.History == null || e.History.Length > SecretRevision.Limit ||
                 e.History.Any(v => v == null || v.Id == Guid.Empty || v.Fields == null || v.Fields.Any(string.IsNullOrWhiteSpace) || string.IsNullOrWhiteSpace(v.Name) ||
                     v.Details == null || !ProjectSecret.HasContent(e.Title.Kind, v.Value, v.Details.Login, v.Details.Service) ||
-                    v.Passphrase == null || v.PrivateNote == null) ||
+                    v.Passphrase == null || v.PrivateNote == null || !Totp.ValidFor(e.Title.Kind, v.TotpKey)) ||
                 e.History.DistinctBy(v => v.Id).Count() != e.History.Length) ||
             Projects.Any(p => p == null || p.Entries == null)) throw Invalid();
         var ids = Secrets.Select(e => e.Title.Id).ToHashSet();

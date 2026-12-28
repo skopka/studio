@@ -36,7 +36,7 @@ internal sealed record PinVerifier(byte[] Salt, byte[] Hash)
 }
 
 internal enum SecretKind { Token, Login, Ssh, Age, Note }
-internal enum SecretField { Value, Passphrase, PrivateNote }
+internal enum SecretField { Value, Passphrase, PrivateNote, TotpKey }
 internal readonly record struct CopyFields(bool HasValue, bool HasLogin, bool HasService);
 
 internal sealed record SecretLink(Guid First, Guid Second)
@@ -80,6 +80,7 @@ internal sealed record ProjectSecret(SecretTitle Title, string Value)
     public SecretRevision[] History { get; init; } = [];
     public string Passphrase { get; init; } = "";
     public string PrivateNote { get; init; } = "";
+    public string TotpKey { get; init; } = "";
     public override string ToString() => Title.ToString();
 }
 
@@ -224,8 +225,15 @@ internal sealed partial class Vault : IDisposable
     private static JsonElement Entry(JsonElement root, Guid id) =>
         Secrets(root).Single(entry => entry.GetProperty("Title").GetProperty("Id").GetGuid() == id);
     public SecretDetails Details(Guid id) => Read(root => Entry(root, id).GetProperty("Details").Deserialize<SecretDetails>()!);
-    public string Value(Guid id, SecretField field) => Read(root => Entry(root, id).GetProperty(field.ToString()).GetString()!);
-    public bool HasValue(Guid id, SecretField field) => Read(root => !Entry(root, id).GetProperty(field.ToString()).ValueEquals(""));
+    // Older entries and revisions predate TotpKey.
+    internal static bool HasOtp(JsonElement entry) =>
+        entry.TryGetProperty(nameof(ProjectSecret.TotpKey), out var key) && !key.ValueEquals("");
+
+    internal static string FieldValue(JsonElement entry, SecretField field) =>
+        field == SecretField.TotpKey && !HasOtp(entry) ? "" : entry.GetProperty(field.ToString()).GetString()!;
+    public string Value(Guid id, SecretField field) => Read(root => FieldValue(Entry(root, id), field));
+    public bool HasValue(Guid id, SecretField field) => Read(root => field == SecretField.TotpKey
+        ? HasOtp(Entry(root, id)) : !Entry(root, id).GetProperty(field.ToString()).ValueEquals(""));
 
     private static IEnumerable<JsonElement> Secrets(JsonElement root) =>
         root.TryGetProperty("Secrets", out var entries) ? entries.EnumerateArray() : [];

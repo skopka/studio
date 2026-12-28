@@ -14,7 +14,10 @@ LanguageDetectionMethod=none
 UsePreviousLanguage=no
 ArchitecturesAllowed={#Architecture}
 ArchitecturesInstallIn64BitMode={#Architecture}
-WizardStyle=modern dynamic
+WizardStyle=modern dynamic windows11 hidebevels
+WizardBackColor=#FFFFFF
+WizardBackColorDynamicDark=#1C242C
+WizardSizePercent=145,135
 SetupIconFile=..\Assets\studio.ico
 WizardImageFile=..\Assets\setup-light.png
 WizardImageFileDynamicDark=..\Assets\setup-dark.png
@@ -30,6 +33,9 @@ SolidCompression=yes
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+[LangOptions]
+DialogFontName=Segoe UI
+DialogFontSize=10
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
@@ -44,6 +50,7 @@ Name: "{autodesktop}\Skopka Studio"; Filename: "{app}\Skopka.Studio.exe"; Tasks:
 Filename: "{app}\Skopka.Studio.exe"; Description: "{cm:LaunchProgram,Skopka Studio}"; Flags: nowait postinstall skipifsilent
 
 #include "version-guard.iss"
+#include "setup-style.iss"
 
 [Code]
 function DesktopShortcutMissing: Boolean;

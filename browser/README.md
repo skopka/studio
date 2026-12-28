@@ -1,10 +1,10 @@
 # Пароли Skopka Studio в Chrome и Edge
 
-В расширении **0.6.0** доступны поиск аккаунтов, генератор, сохранение и обновление паролей, а также индикатор состояния Studio.
+В расширении **0.6.1-beta.1** доступны поиск аккаунтов, генератор, сохранение и обновление паролей, а также индикатор состояния Studio.
 
-Нужна [Studio для Windows начиная с 0.1.0-beta.17](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.17). В комплекте есть папка `browser\extension` и файл `ru.skopka.studio.json` рядом с `Skopka.Studio.exe`. Для переносимой версии распакуйте весь архив в постоянную папку. Если запущена другая версия Studio, сначала закройте её. Переносимая сборка использует хранилище текущего пользователя Windows.
+**Минимальная версия Skopka Studio для Windows — 0.1.0-beta.17.** [Скачать Studio 0.1.0-beta.18](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.18). В комплекте есть папка `browser\extension` и файл `ru.skopka.studio.json` рядом с `Skopka.Studio.exe`. Для переносимой версии распакуйте весь архив в постоянную папку. Если запущена другая версия Studio, сначала закройте её. Переносимая сборка использует хранилище текущего пользователя Windows.
 
-Для отдельной установки скачайте [Skopka-Studio-Browser-0.6.0.zip](https://github.com/skopka/studio/releases/download/browser-v0.6.0/Skopka-Studio-Browser-0.6.0.zip) и распакуйте его в постоянную папку. На шаге 3 выберите эту папку с `manifest.json`. Шаги 1 и 2 нужны и при отдельной установке. Достаточно одной копии расширения в каждом профиле.
+Для отдельной установки скачайте [Skopka-Studio-Browser-0.6.1-beta.1.zip](https://github.com/skopka/studio/releases/download/browser-v0.6.1-beta.1/Skopka-Studio-Browser-0.6.1-beta.1.zip) и распакуйте его в постоянную папку. На шаге 3 выберите эту папку с `manifest.json`. Шаги 1 и 2 нужны и при отдельной установке. Достаточно одной копии расширения в каждом профиле.
 
 ## Подключение
 

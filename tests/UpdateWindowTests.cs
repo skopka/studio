@@ -74,6 +74,7 @@ internal static class UpdateWindowTests
             if (draft)
             {
                 Directory.CreateDirectory(profile);
+                File.WriteAllText(Path.Combine(profile, "prompt-on-startup.txt"), "0");
                 File.WriteAllText(source, "{}");
                 File.WriteAllText(index, JsonSerializer.Serialize(new { Files = new[] { source }, Active = source }));
                 if (mode != "no-vault") manager.Create(password);

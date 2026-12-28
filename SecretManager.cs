@@ -90,6 +90,8 @@ internal sealed partial class SecretManager(string path) : IDisposable
     public bool IsOpen => session != null && !ScreenLocked;
     public string ReadValue(Guid id, SecretField field = SecretField.Value) => Session.Value(id, field);
     public bool HasValue(Guid id, SecretField field) => Session.HasValue(id, field);
+    public string OtpCode(Guid id, Guid? revision, long counter) => Totp.Code(revision is Guid version
+        ? HistoricalValue(id, version, SecretField.TotpKey) : ReadValue(id, SecretField.TotpKey), counter);
     public Dictionary<Guid, string[]> TagIndex => Session.TagIndex;
     public (HashSet<Guid> Favorites, Dictionary<Guid, CopyFields> Fields) ListMetadata => Session.ListMetadata;
     public Guid[] Favorites => [.. ListMetadata.Favorites];
@@ -162,6 +164,11 @@ internal sealed partial class SecretManager(string path) : IDisposable
         var title = entry.Title with { Name = entry.Title.Name.Trim(), Project = entry.Title.Project.Trim() };
         var existing = title.Id == Guid.Empty ? null : library.Secrets.Single(e => e.Title.Id == title.Id);
         if (existing == null) title = title with { Id = Guid.NewGuid() };
+        if (entry.TotpKey.Length > 0)
+        {
+            if (title.Kind != SecretKind.Login) throw new InvalidDataException(Ui.Text("Недопустимый тип записи."));
+            entry = entry with { TotpKey = Totp.Normalize(entry.TotpKey) };
+        }
         if (title.Name.Length == 0 || !ProjectSecret.HasContent(title.Kind, entry.Value, entry.Details.Login, entry.Details.Service))
             throw new InvalidOperationException(Ui.Text(title.Kind == SecretKind.Login
                 ? "Укажите название и хотя бы одно поле — логин, пароль или URL."

@@ -178,6 +178,10 @@ internal sealed partial class StudioWindow
         var originalTags = readTags();
         var note = new TextBox { Text = info.Note, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 65, MaxHeight = 150 };
         var secret = MasterInput();
+        var otp = new TextBox { IsUndoEnabled = false, Watermark = Ui.Text("Необязательно · ключ Base32") };
+        var clearOtp = new CheckBox { Content = Ui.Text("Удалить ключ OTP"),
+            IsVisible = type == SecretKind.Login && current != null && manager.HasValue(current.Id, SecretField.TotpKey) };
+        clearOtp.IsCheckedChanged += (_, _) => otp.IsEnabled = clearOtp.IsChecked != true;
         var passphrase = MasterInput();
         var privateNote = MasterInput();
         foreach (var box in new[] { secret, privateNote })
@@ -198,6 +202,7 @@ internal sealed partial class StudioWindow
             if (type != SecretKind.Login || manager.HasValue(current.Id, SecretField.Value)) secret.Watermark = keep;
             if (clearPhrase.IsVisible) passphrase.Watermark = keep;
             if (clearNote.IsVisible) privateNote.Watermark = keep;
+            if (clearOtp.IsVisible) otp.Watermark = keep;
         }
         if (parent != null) panel.Children.Add(Label(Ui.Text(newAsChild ? "Родительская запись" : "Дочерняя запись") + " · " + parent));
         var specific = new StackPanel { Spacing = 12 };
@@ -242,6 +247,11 @@ internal sealed partial class StudioWindow
         specific.Children.Add(algorithmRow);
         specific.Children.Add(publicRow);
         specific.Children.Add(new StackPanel { Spacing = 5, Children = { secretLabel, secret } });
+        if (type == SecretKind.Login)
+        {
+            specific.Children.Add(Labeled(Ui.Text("Ключ OTP"), otp));
+            specific.Children.Add(clearOtp);
+        }
         specific.Children.Add(passphraseRow);
         specific.Children.Add(clearPhrase);
         specific.Children.Add(serviceRow);
@@ -261,11 +271,11 @@ internal sealed partial class StudioWindow
         secretLabel.Text = ValueName(type);
         AutomationProperties.SetName(secret, secretLabel.Text);
         TextBox[] inputs = [name, login, service, purpose, scopes, algorithm, publicKey, expires, note,
-            secret, passphrase, privateNote];
+            secret, otp, passphrase, privateNote];
         var initial = inputs.Select(box => box.Text ?? "").ToArray();
         hasChanges = () => readTags() != originalTags || !selectedProjects.SetEquals(originalProjects) ||
             selectedProjects.Any(id => Folder(id) != OriginalFolder(id)) ||
-            favorite.IsChecked != info.Favorite || clearNote.IsChecked == true || clearPhrase.IsChecked == true ||
+            favorite.IsChecked != info.Favorite || clearNote.IsChecked == true || clearPhrase.IsChecked == true || clearOtp.IsChecked == true ||
             inputs.Where((box, i) => (box.Text ?? "") != initial[i]).Any();
         if (key != null)
         {
@@ -284,7 +294,7 @@ internal sealed partial class StudioWindow
         void Clear()
         {
             hasChanges = null;
-            secret.Text = passphrase.Text = privateNote.Text = "";
+            secret.Text = otp.Text = passphrase.Text = privateNote.Text = "";
         }
         var saveError = ErrorLabel("", 14);
         saveError.IsVisible = false;
@@ -344,6 +354,7 @@ internal sealed partial class StudioWindow
             var entry = new ProjectSecret(title, key?.Pair.Private ?? Input(secret, SecretField.Value))
             {
                 Details = details,
+                TotpKey = Input(otp, SecretField.TotpKey, type != SecretKind.Login || clearOtp.IsChecked == true),
                 Passphrase = Input(passphrase, SecretField.Passphrase, type != SecretKind.Ssh || clearPhrase.IsChecked == true),
                 PrivateNote = Input(privateNote, SecretField.PrivateNote, clearNote.IsChecked == true)
             };
