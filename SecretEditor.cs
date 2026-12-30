@@ -263,7 +263,8 @@ internal sealed partial class StudioWindow
         AutomationProperties.SetName(inlineGenerate, hint);
         loginRow.IsVisible = type == SecretKind.Login;
         serviceRow.IsVisible = type is SecretKind.Token or SecretKind.Login;
-        tokenRow.IsVisible = type == SecretKind.Token;
+        tokenRow.IsVisible = type == SecretKind.Token ||
+            type == SecretKind.Login && (info.Purpose.Length > 0 || info.Scopes.Length > 0);
         algorithmRow.IsVisible = type == SecretKind.Ssh;
         passphraseRow.IsVisible = clearPhrase.IsVisible;
         publicRow.IsVisible = type is SecretKind.Ssh or SecretKind.Age;

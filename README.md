@@ -4,9 +4,9 @@
 
 Skopka Studio is a desktop app for managing secrets, SSH keys and configuration files. Keep entries in a local encrypted vault, match keys against your SSH agent and edit JSON, JSON5, YAML, .env and INI as text or as a tree. Studio is built with C#, .NET 10 and Avalonia.
 
-## Beta 18
+## Beta 21
 
-[Download Studio 0.1.0-beta.20](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.20) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
+[Download Studio 0.1.0-beta.21](https://github.com/skopka/studio/releases/tag/v0.1.0-beta.21) · [Chrome and Edge extension 0.6.1-beta.1](https://github.com/skopka/studio/releases/tag/browser-v0.6.1-beta.1) · [Installation and updates](docs/distribution.md) · [Verify the Windows signature](security/README.md)
 
 [Beta guide](https://studio.skopka.ru/en/docs/) · [Quick start](https://studio.skopka.ru/en/docs/start/) · [Vault and migration](https://studio.skopka.ru/en/docs/vault/) · [SOPS](https://studio.skopka.ru/en/docs/sops/) · [Документация на русском](https://studio.skopka.ru/docs/)
 
@@ -162,6 +162,10 @@ Choose the entry type when you create it. The card supports login and password, 
 
 Studio asks before you leave the editor with unsaved changes. **Yes** continues without saving. **No** keeps the draft open. An idle lock or computer lock immediately blocks access to secrets and discards the entry draft.
 
+### Change an entry type
+
+Open the card and choose **Convert to username and password** to use a token or API key as the password. If the entry has a website URL, it may become available for browser autofill. **Convert to token / API key** requires a password, an empty username and no OTP key. Confirm the change to keep the same entry, including its projects, folders, tags and links. You can restore the previous type from the entry history.
+
 ### One-time codes
 
 In a **Username and password** entry, paste the site's Base32 setup key into **OTP key** and save. Studio supports six-digit TOTP with SHA-1 and a 30-second period. The open card shows the code and a countdown ring. Copy the current code using the button next to it or the row's copy menu.
@@ -197,6 +201,8 @@ Open an entry card or point to a table row. For copying, editing and favorites, 
 | Esc | Close the card, with confirmation for unsaved changes |
 
 ### Filters and tags
+
+Deleting an entry or changing its type keeps your search and filters. If the entry no longer matches, the card closes. If you delete the last row on the last page, Studio moves back one page.
 
 Turn on **Favorites** next to search. Select multiple types or projects to match any selected item within that filter. Studio combines the filters. Selecting a project or No project in the sidebar disables the local project filter. **Include linked** adds direct links from the selected projects. Linked entries keep their own project names. All projects with no local selection already includes every entry.
 

@@ -67,7 +67,7 @@ internal sealed partial class StudioWindow
                 manager.SelectProject(saved.ProjectId);
             secretTreeView = true;
             revealSecretFolder = saved.Id;
-            PersonalSecrets();
+            RefreshSecretList();
         }
         finally { pinDialog = null; }
     }
@@ -86,7 +86,7 @@ internal sealed partial class StudioWindow
         try
         {
             if (await dialog.ShowDialog<bool>(this) && manager.IsOpen && !pendingSystemLock)
-            { manager.DeleteFolder(folder.Id); PersonalSecrets(); }
+            { manager.DeleteFolder(folder.Id); RefreshSecretList(); }
         }
         finally { pinDialog = null; }
     }

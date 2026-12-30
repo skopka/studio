@@ -182,6 +182,13 @@ internal sealed partial class StudioWindow
     private int secretSortColumn;
     private bool secretDescending;
     private bool secretTreeView;
+    private Action<SecretTitle?>? refreshSecretList;
+
+    private void RefreshSecretList(SecretTitle? changed = null)
+    {
+        if (refreshSecretList != null) refreshSecretList(changed);
+        else PersonalSecrets(changed);
+    }
 
     private sealed class SecretListData
     {
@@ -259,6 +266,7 @@ internal sealed partial class StudioWindow
         left.Children.Add(Pair(search, Row(starred, views), "*,Auto"));
         var chosenTags = new HashSet<string>(SecretTags.Comparer);
         var tagFilter = new Decorator();
+        var projectFilter = new Decorator();
         var activeTags = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var active = manager.CurrentProject;
         if (active != null) chosenProjects.Add(active.Id);
@@ -313,12 +321,17 @@ internal sealed partial class StudioWindow
         }
         var kindFilter = MultiFilter(Ui.Text("Фильтр по типу"), Ui.Text("Все типы"), Ui.Text("Типы"),
             Enum.GetValues<SecretKind>(), kinds, KindName, k => Label(KindName(k)), () => Filter());
-        var projectFilter = MultiFilter(Ui.Text("Фильтр по проекту"), active?.Name ?? Ui.Text("Все проекты"), Ui.Text("Проекты"),
-            data.Projects.Keys, chosenProjects, id => data.Projects[id].Name,
-            id => Pair(ColorDot(data.Projects[id].Color), Label(data.Projects[id].Name), "Auto,*"),
-            () => Filter(), Ui.Text("Найти проект"));
-        projectFilter.IsEnabled = active == null;
-        if (active != null) ToolTip.SetTip(projectFilter, active.Name);
+        Button ProjectFilter()
+        {
+            var button = MultiFilter(Ui.Text("Фильтр по проекту"), active?.Name ?? Ui.Text("Все проекты"), Ui.Text("Проекты"),
+                data.Projects.Keys, chosenProjects, id => data.Projects[id].Name,
+                id => Pair(ColorDot(data.Projects[id].Color), Label(data.Projects[id].Name), "Auto,*"),
+                () => Filter(), Ui.Text("Найти проект"));
+            button.IsEnabled = active == null;
+            if (active != null) ToolTip.SetTip(button, active.Name);
+            return button;
+        }
+        projectFilter.Child = ProjectFilter();
         Button TagFilter() => MultiFilter(Ui.Text("Фильтр по тегам"), Ui.Text("Теги"), Ui.Text("Теги"),
             SecretTags.All(data.Tags.Values.Append(chosenTags.ToArray())), chosenTags, tag => tag,
             tag => TagBadge(tag), () => Filter(), Ui.Text("Найти тег"), activeTags);
@@ -513,6 +526,7 @@ internal sealed partial class StudioWindow
                     (kind, key, child) => Edit(null, item, kind, key, newAsChild: child), CloseCard, moved: Saved);
         }
         displayEntry = Display;
+        refreshSecretList = RefreshList;
         Task CloseCard() => RunNavigation(() => { Display(null); return Task.CompletedTask; });
         void Edit(SecretTitle? current, SecretTitle? parent, SecretKind kind, KeyDraft? key, string? generated = null, bool newAsChild = true)
         {
@@ -524,12 +538,23 @@ internal sealed partial class StudioWindow
                 kind, key, () => Display(current ?? parent), generated, CloseCard, Saved,
                 newAsChild: newAsChild, initialFolder: initial);
         }
-        void Saved(SecretTitle saved)
+        void RefreshList(SecretTitle? changed)
         {
             data = new SecretListData(manager);
+            var current = manager.CurrentProject;
+            if (active?.Id != current?.Id) chosenProjects.Clear();
+            active = current;
+            if (active != null) chosenProjects.Add(active.Id);
+            chosenProjects.IntersectWith(data.Projects.Keys);
+            projectFilter.Child = ProjectFilter();
             tagFilter.Child = TagFilter();
             RefreshProjects();
-            Filter(page, saved: saved);
+            if (revealSecretFolder != null || editingKind != null && changed == null) Display(null);
+            Filter(page, saved: changed ?? opened);
+        }
+        void Saved(SecretTitle saved)
+        {
+            RefreshList(saved);
             SetStatus(Ui.Text("Запись сохранена."));
         }
         EnableSecretDrag(tree, panes, (entry, projectId, folderId) => RunNavigation(() =>
@@ -579,7 +604,7 @@ internal sealed partial class StudioWindow
             if ((selected ?? (revealOpened ? opened : null)) is { } target)
                 requested = Array.FindIndex(sorted, t => t.Id == target.Id) / secretPageSize;
             page = Math.Clamp(requested, 0, last);
-            // Saving never changes the scope. Close the card if the edited entry no longer matches.
+            // Re-read the card from the filtered result, closing it if it disappeared.
             if (saved != null) selected = sorted.FirstOrDefault(t => t.Id == saved.Id);
             int start = page * secretPageSize;
             back.IsEnabled = page > 0;
@@ -863,7 +888,7 @@ internal sealed partial class StudioWindow
                     title: Ui.Text("Удалить файлы с диска"))) return;
             var failed = manager.DeleteEntry(title.Id, detach.IsChecked == true, deleting ? files : []);
             ForgetConfigurationKey(title.Id, files, deleting ? files.Except(failed, FileComparison).ToArray() : []);
-            PersonalSecrets();
+            RefreshSecretList();
             if (failed.Length != 0) SetStatus(Ui.Text("Ключ удалён. Не удалось удалить с диска:") + " " + string.Join(", ", failed), error: true);
         });
         return button;
@@ -1011,7 +1036,7 @@ internal sealed partial class StudioWindow
                     panel.Children.Add(items);
                 }
             }
-            actions.Children.Add(Action(Ui.Text("Связать"), () => ChooseLinks(title, createLinked!, () => display(title)), "accent"));
+            actions.Children.Add(Action(Ui.Text("Связать"), () => ChooseLinks(title, createLinked!, () => RefreshSecretList(title)), "accent"));
         }
         if (manager.History(title.Id).FirstOrDefault() is { } last)
             actions.Children.Add(Action(Ui.Text("Откатить к предыдущей версии"), () => Restore(title, last, fromAgent), "danger"));
@@ -1022,7 +1047,33 @@ internal sealed partial class StudioWindow
             actions.Children.Add(place);
         }
         if (actions.Children.Count > 0) panel.Children.Add(actions);
+        if (!fromAgent && title.Kind is SecretKind.Login or SecretKind.Token)
+            panel.Children.Add(ConvertCredentialButton(title, info));
         EntryDates(panel, info);
+    }
+
+    private Button ConvertCredentialButton(SecretTitle title, SecretDetails info)
+    {
+        bool toToken = title.Kind == SecretKind.Login;
+        var caption = Ui.Text(toToken ? "Преобразовать в токен / API-ключ" : "Преобразовать в логин и пароль");
+        var button = Action(caption, async () =>
+        {
+            var message = Ui.Text(toToken
+                ? "Пароль станет значением токена. Остальные поля и связи сохранятся."
+                : "Значение токена станет паролем. Если указан адрес сайта, запись может использоваться для автозаполнения в браузере.");
+            if (!await ConfirmAction(caption, Label(message), "Преобразовать", "Отмена") || !manager.IsOpen) return;
+            var converted = manager.ConvertCredential(title.Id, toToken ? SecretKind.Token : SecretKind.Login);
+            RefreshSecretList(converted);
+            SetStatus(Ui.Text("Тип записи изменён."));
+        });
+        if (toToken && !ProjectSecret.CanBecomeToken(info.Login, manager.HasValue(title.Id, SecretField.TotpKey),
+                manager.HasValue(title.Id, SecretField.Value)))
+        {
+            button.IsEnabled = false;
+            ToolTip.SetShowOnDisabled(button, true);
+            ToolTip.SetTip(button, Ui.Text("Нужен пароль без логина и ключа OTP."));
+        }
+        return button;
     }
 
     private void ProjectField(StackPanel panel, SecretTitle title)

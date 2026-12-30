@@ -269,12 +269,21 @@ internal sealed partial class StudioWindow
         historyBack.IsEnabled = cardBack != null || navigation.Take(position).Any(Available);
     }
 
-    private void ResetNavigation()
+    private void ClearPageState()
+    {
+        displayEntry = null;
+        refreshSecretList = null;
+        projectListSearch = null;
+        agentSearch = null;
+        returnToCard = null;
+    }
+
+    private void ResetNavigation(bool keepPage = false)
     {
         navigation.Clear();
         position = -1;
-        displayEntry = null;
-        returnToCard = null;
+        if (!keepPage) ClearPageState();
+        else UpdateHistoryButtons();
     }
 
     private void RememberPage(Guid? entry = null, Guid? tabId = null, string? node = null)

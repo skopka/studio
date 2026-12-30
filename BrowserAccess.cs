@@ -270,7 +270,7 @@ internal sealed partial class StudioWindow
         var state = manager.SaveBrowserPassword(origin, entry, selected?.Title.Id, name.Text ?? "", project);
         if (state is "updated" or "saved")
         {
-            if (section == secretsNav) Container();
+            if (section == secretsNav) RefreshSecretList();
             else RefreshProjects();
         }
         return BrowserSite.Result(state);

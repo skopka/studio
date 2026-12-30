@@ -169,8 +169,11 @@ internal sealed partial class StudioWindow
         ? string.Format(Ui.Text("Записей: {0} · Файлов: {1}"), project.Entries.Length, project.Files.Length)
         : string.Format(Ui.Text("Файлов: {0}"), project.Files.Length);
 
+    private TextBox? projectListSearch;
+
     private void ProjectList()
     {
+        var term = projectListSearch?.Text;
         ClearDocument();
         SelectSection(projectPicker);
         Page(Ui.Text("Проекты"));
@@ -181,7 +184,11 @@ internal sealed partial class StudioWindow
             LocalAction(Ui.Text("Все проекты"), () => SwitchProject(null))));
         if (projects.Length == 0) body.Children.Add(Label(Ui.Text("Создайте проект, чтобы объединить записи и файлы SOPS.")));
         var rows = new List<(string, Control)>();
-        if (projects.Length > 0) body.Children.Add(ProjectSearch(rows));
+        if (projects.Length > 0)
+        {
+            projectListSearch = ProjectSearch(rows);
+            body.Children.Add(projectListSearch);
+        }
         foreach (var project in projects)
         {
             var heading = Label(project.Name, 20);
@@ -196,6 +203,7 @@ internal sealed partial class StudioWindow
                     Action(Ui.Text("Удалить"), () => RemoveProject(project))));
             rows.Add((project.Name, body.Children[^1]));
         }
+        if (projectListSearch != null) projectListSearch.Text = term;
     }
 
     private async Task<bool> ProjectDialog(string title, StackPanel fields, Control focus, System.Action save, string? expectedName = null, Func<bool>? dirty = null, string? submitLabel = null)
@@ -405,6 +413,7 @@ internal sealed partial class StudioWindow
         if (File.Exists(Path.Combine(preferences, cleared.FileName))) RememberTabs(cleared);
         if (section == projectPicker) ProjectList();
         else if (section == sopsNav) await ConfigurationTool();
+        else if (section == secretsNav && manager.IsOpen) RefreshSecretList();
         else { ClearDocument(); AfterAuthentication(); }
     }
 

@@ -70,6 +70,12 @@ internal sealed record SecretTitle(Guid Id, string Project, string Name, SecretK
 
 internal sealed record ProjectSecret(SecretTitle Title, string Value)
 {
+    internal static bool IsCredentialChange(SecretKind from, SecretKind to) =>
+        (from, to) is (SecretKind.Login, SecretKind.Token) or (SecretKind.Token, SecretKind.Login);
+
+    internal static bool CanBecomeToken(string login, bool hasOtp, bool hasPassword) =>
+        string.IsNullOrEmpty(login) && !hasOtp && hasPassword;
+
     internal static bool HasContent(SecretKind kind, string? value, string? login, string? service) =>
         value is { Length: > 0 } || (value == "" && kind == SecretKind.Login &&
             (!string.IsNullOrWhiteSpace(login) || !string.IsNullOrWhiteSpace(service)));

@@ -735,6 +735,14 @@ internal static class Ui
         "Установите официальный SOPS рядом со Studio или в системный каталог Linux." => "Install the official SOPS binary alongside Studio or in the Linux system binary directory.",
         "Логин и пароль" => "Username and password",
         "Токен / API-ключ" => "Token / API key",
+        "Преобразовать в токен / API-ключ" => "Convert to token / API key",
+        "Преобразовать в логин и пароль" => "Convert to username and password",
+        "Пароль станет значением токена. Остальные поля и связи сохранятся." =>
+            "The password will become the token value. Other fields and links will be preserved.",
+        "Значение токена станет паролем. Если указан адрес сайта, запись может использоваться для автозаполнения в браузере." =>
+            "The token value will become the password. If a website URL is present, the entry may be used for browser autofill.",
+        "Нужен пароль без логина и ключа OTP." => "A password is required. Leave the username and OTP key empty.",
+        "Тип записи изменён." => "Entry type changed.",
         "SSH-ключ" => "SSH key",
         "Защищённая заметка" => "Secure note",
         "Пароль" => "Password",

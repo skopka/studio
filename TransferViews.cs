@@ -68,7 +68,15 @@ internal sealed partial class StudioWindow
         try { saved = await dialog.ShowDialog<bool>(this); }
         finally { pinDialog = null; SetStatus(""); }
         if (!saved || pendingSystemLock) return;
-        if (importing) AfterAuthentication();
+        if (importing)
+        {
+            if (section == secretsNav && manager.IsOpen)
+            {
+                RefreshSecretList();
+                if (position < 0) RememberPage();
+            }
+            else AfterAuthentication();
+        }
         SetStatus(message ?? "");
     }
 
@@ -337,7 +345,7 @@ internal sealed partial class StudioWindow
                     try { manager.SelectProject(destination.Id); }
                     catch (ProjectSelectionException) { selectionWarning = " " + Ui.Text("Импорт завершён, но выбрать проект не удалось."); }
                 }
-                ResetNavigation();
+                ResetNavigation(keepPage: true);
                 var updated = choice.Updates.Count;
                 var message = result.KeePassUpdates.Count == 0
                     ? string.Format(Ui.Text("Добавлено записей: {0}. Пропущено совпадений: {1}."), result.Imported, result.Skipped)

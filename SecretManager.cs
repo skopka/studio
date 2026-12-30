@@ -106,6 +106,27 @@ internal sealed partial class SecretManager(string path) : IDisposable
     }
 
     public SecretDetails Details(Guid id) => Session.Details(id);
+
+    public SecretTitle ConvertCredential(Guid id, SecretKind target)
+    {
+        var library = Session.Library;
+        var current = library.Secrets.Single(e => e.Title.Id == id);
+        if (!ProjectSecret.IsCredentialChange(current.Title.Kind, target))
+            throw new InvalidOperationException(Ui.Text("Недопустимый тип записи."));
+        if (target == SecretKind.Token && !ProjectSecret.CanBecomeToken(current.Details.Login,
+                current.TotpKey.Length > 0, current.Value.Length > 0))
+            throw new InvalidOperationException(Ui.Text("Нужен пароль без логина и ключа OTP."));
+
+        var now = DateTimeOffset.UtcNow;
+        var converted = SecretRevision.Track(current, current with
+        {
+            Title = current.Title with { Kind = target },
+            Details = current.Details with { Updated = now }
+        }, now);
+        Session.Save(library with { Secrets = library.Secrets.Select(e => e.Title.Id == id ? converted : e).ToArray() });
+        return converted.Title;
+    }
+
     public SecretLink[] EntryLinks => Session.Links;
     public Guid[] Related(Guid id) => Session.Links.Where(link => link.Includes(id)).Select(link => link.Other(id)).ToArray();
 
@@ -216,7 +237,8 @@ internal sealed partial class SecretManager(string path) : IDisposable
             { Created = existing == null ? now : existing.Details.Created, Updated = now, Tags = string.Join(", ", SecretTags.Parse(entry.Details.Tags)) } };
         if (existing != null)
         {
-            if (title.Kind != existing.Title.Kind) throw new InvalidOperationException(Ui.Text("Недопустимый тип записи."));
+            if (title.Kind != existing.Title.Kind && !(restoring && ProjectSecret.IsCredentialChange(existing.Title.Kind, title.Kind)))
+                throw new InvalidOperationException(Ui.Text("Недопустимый тип записи."));
             entry = SecretRevision.Track(existing, entry, now, restoring);
         }
         var updated = (locations == null ? library.AssignPrimary(title, existing?.Title.Project) : library) with

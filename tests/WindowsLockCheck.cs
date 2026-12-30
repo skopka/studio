@@ -1413,6 +1413,11 @@ public sealed class WindowsLockCheck : Application
                     var agentRow = (ListBoxItem)agentList.Items[0]!;
                     searchAgent.Text = "not-a-match"; await Idle();
                     if (agentRow.IsVisible) throw new Exception("Agent filter");
+                    Click("Обновить"); await Idle();
+                    searchAgent = Field<TextBox>("Поиск по ключам агента");
+                    agentList = Field<ListBox>("Ключи в агенте");
+                    agentRow = (ListBoxItem)agentList.Items[0]!;
+                    if (searchAgent.Text != "not-a-match" || agentRow.IsVisible) throw new Exception("Agent refresh reset search");
                     searchAgent.Text = importedKey.Name; await Idle();
                     if (!agentRow.IsVisible || agentRow.Content is not Border { BorderThickness.Left: 4 })
                         throw new Exception("Missing global match or project stripe");
@@ -1543,6 +1548,9 @@ public sealed class WindowsLockCheck : Application
                     picker.SelectedIndex = 1;
                     Click("Просмотреть"); await Idle();
                 }
+                Field<TextBox>("Поиск записей").Text = "GitLab"; await Idle();
+                if (Named("Преобразовать в токен / API-ключ").IsEnabled)
+                    throw new Exception("Login with a username can be converted to a token");
                 await ViewOldVersion();
                 if (Field<TextBox>("Пароль").Text != "••••••••••••" || Field<TextBox>("Заметка").Text != "visible note")
                     throw new Exception("Wrong history preview");
@@ -1561,6 +1569,8 @@ public sealed class WindowsLockCheck : Application
                     !Named("Связать").Classes.Contains("accent") || !Named("Откатить к предыдущей версии").Classes.Contains("danger"))
                     throw new Exception("Entry actions layout");
                 Click("Откатить к предыдущей версии"); await Idle(); Click("Да"); await Idle();
+                if (Field<TextBox>("Поиск записей").Text != "GitLab") throw new Exception("Restore reset search");
+                Field<TextBox>("Поиск записей").Text = ""; await Idle();
                 if (manager.ReadValue(versionedId) != "replacement" || manager.History(versionedId).Length != 3)
                     throw new Exception("Rollback not versioned");
                 Click("Откатить к предыдущей версии"); await Idle(); Click("Да"); await Idle();
@@ -1832,7 +1842,41 @@ public sealed class WindowsLockCheck : Application
                 Navigate("Следующая страница"); await Idle();
                 Field<TextBox>("Поиск записей").Text = "GitLab"; await Idle();
                 if (table.ItemCount != 1 || Nav("Следующая страница").IsEnabled) throw new Exception("Filter did not reset paging");
-                foreach (var item in extra) manager.DeleteEntry(item.Id);
+                manager.AddSecret("Work", "Test-22", "temporary");
+                Navigate("Мои секреты"); await Idle();
+                table = Field<ListBox>("Записи");
+                Field<TextBox>("Поиск записей").Text = "Test-"; await Idle();
+                await ChooseFilter("Фильтр по проекту", "Work");
+                await ChooseFilter("Фильтр по типу", "Токен / API-ключ");
+                Field<CheckBox>("Включая связанные").IsChecked = true; await Idle();
+                Navigate("Следующая страница"); await Idle();
+                table.SelectedIndex = 0; await Idle();
+                Navigate("Удалить · Test-22"); await Idle(); Click("Удалить"); await Idle();
+                if (Field<TextBox>("Поиск записей").Text != "Test-" || Field<TextBlock>("Номер страницы").Text != "2" ||
+                    table.ItemCount != 1 || table.SelectedItem is not ListBoxItem { Tag: SecretTitle { Name: "Test-21" } } ||
+                    Field<CheckBox>("Включая связанные").IsChecked != true || Field<TextBox>("Название").Text != "Test-21")
+                    throw new Exception("Row deletion lost page, filters or the other open card");
+                Navigate("Удалить запись"); await Idle(); Click("Удалить"); await Idle();
+                if (Field<TextBox>("Поиск записей").Text != "Test-" || Field<TextBlock>("Номер страницы").Text != "1" ||
+                    table.ItemCount != 20 || table.SelectedItem != null || Nav("Следующая страница").IsEnabled)
+                    throw new Exception("Card deletion did not clamp the page or close the card");
+                Console.WriteLine("PASS: filtered row and card deletion, page clamping and selection");
+                table.SelectedIndex = 0; await Idle();
+                Click("Преобразовать в логин и пароль"); await Idle(); Click("Отмена"); await Idle();
+                if (table.ItemCount != 20 || manager.History(extra[0].Id).Length != 0)
+                    throw new Exception("Cancelled conversion changed the entry");
+                Click("Преобразовать в логин и пароль"); await Idle(); Click("Преобразовать"); await Idle();
+                if (table.ItemCount != 19 || table.SelectedItem != null || Field<TextBox>("Поиск записей").Text != "Test-")
+                    throw new Exception("Conversion reset filters or left a stale card");
+                await ChooseFilter("Фильтр по типу", "Логин и пароль");
+                if (table.ItemCount != 20) throw new Exception("Converted login not found");
+                table.SelectedIndex = 0; await Idle();
+                Click("Преобразовать в токен / API-ключ"); await Idle(); Click("Преобразовать"); await Idle();
+                if (table.SelectedItem is not ListBoxItem { Tag: SecretTitle { Kind: SecretKind.Token } } ||
+                    Field<TextBox>("Токен / API-ключ").Text != "••••••••••••" || manager.ReadValue(extra[0].Id) != "temporary")
+                    throw new Exception("Token round trip failed");
+                Console.WriteLine("PASS: credential conversion, cancellation, type filter and masked card");
+                foreach (var item in extra.Take(20)) manager.DeleteEntry(item.Id);
                 Navigate("Мои секреты"); await Idle();
                 Console.WriteLine("PASS: sorting, pagination, page sizes, search and modal transfers");
                 var picker = Field<Button>("Выбор проекта");
@@ -2073,6 +2117,7 @@ public sealed class WindowsLockCheck : Application
                 if (!ProjectNameOnly("Work") || !ProjectNameOnly("Без проекта") || !picker.IsVisible || picker.Flyout == null || !window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Work"))
                     throw new Exception("Locked UI hid the public project");
                 await ChooseProjectItem("Управление проектами");
+                Field<TextBox>("Найти проект").Text = "Work"; await Idle();
                 Click("Создать проект"); await Idle();
                 if (Active().GetVisualDescendants().OfType<CheckBox>().Any(c => c.Content?.ToString()?.Contains("GitLab") == true))
                     throw new Exception("Locked project exposed secret names");
@@ -2080,6 +2125,8 @@ public sealed class WindowsLockCheck : Application
                     throw new Exception("New project asked to unlock secrets");
                 Field<TextBox>("Название проекта").Text = "Offline";
                 Click("Сохранить"); await Idle();
+                if (Field<TextBox>("Найти проект").Text != "Work") throw new Exception("Project save reset search");
+                Field<TextBox>("Найти проект").Text = ""; await Idle();
                 if (manager.IsOpen || manager.CurrentProject?.Name != "Work" || !manager.Projects.Any(p => p.Name == "Offline"))
                     throw new Exception("Locked project creation failed");
                 async Task Trash()

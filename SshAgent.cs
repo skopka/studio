@@ -85,8 +85,11 @@ internal sealed partial class StudioWindow
         _ => Ui.Text("Другой")
     };
 
+    private TextBox? agentSearch;
+
     private void ShowAgent()
     {
+        var term = agentSearch?.Text;
         Page(Ui.Text("SSH-агент"));
         LimitPageWidth(1440);
         var selected = agentSelection ??= LoadAgentSelection();
@@ -163,7 +166,7 @@ internal sealed partial class StudioWindow
             : snapshot.Provider == AgentMode.Bitwarden
                 ? "Управляйте ключами в Bitwarden. Здесь можно скопировать или сохранить публичный ключ."
                 : "Агент доступен только для чтения."), 14));
-        if (agentKeys.Length != 0) AgentList(agentKeys, records);
+        if (agentKeys.Length != 0) AgentList(agentKeys, records, term);
     }
 
     private static Grid CardLayout(Control list, Control details, double width)
@@ -183,7 +186,7 @@ internal sealed partial class StudioWindow
         return grid;
     }
 
-    private void AgentList(AgentIdentity[] keys, (SecretTitle Title, AgentIdentity? Key)[] records)
+    private void AgentList(AgentIdentity[] keys, (SecretTitle Title, AgentIdentity? Key)[] records, string? term)
     {
         var list = new ListBox { MaxHeight = 570 };
         list.Classes.Add("records");
@@ -277,6 +280,7 @@ internal sealed partial class StudioWindow
             card.IsVisible = true;
         };
         var search = new TextBox { Watermark = Ui.Text("Поиск по ключам агента") };
+        agentSearch = search;
         AutomationProperties.SetName(search, search.Watermark);
         ToolTip.SetTip(search, ShortcutTip(search.Watermark, Avalonia.Input.Key.F));
         var empty = Label(Ui.Text("Ключи не найдены"), 14);
@@ -297,6 +301,7 @@ internal sealed partial class StudioWindow
             empty.IsVisible = !any;
             list.IsVisible = any;
         };
+        search.Text = term;
         var table = CardContent(search, empty, list);
         table.Padding = new Thickness(8);
         table.VerticalAlignment = VerticalAlignment.Top;

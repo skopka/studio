@@ -398,6 +398,7 @@ try
     if (OperatingSystem.IsLinux()) SecurityTests.LinuxKeyringThreads();
     Base64Tests.Check();
     FolderTests.Check();
+    CredentialConversionTests.Check(root);
     SecurityTests.Check(root);
     void ExpectBusy()
     {

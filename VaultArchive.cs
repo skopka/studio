@@ -195,8 +195,9 @@ internal sealed record VaultArchive(StudioProject[] Projects, string[] Files, Pr
                 e.Passphrase == null || e.PrivateNote == null || !Totp.ValidFor(e.Title.Kind, e.TotpKey) ||
                 e.History == null || e.History.Length > SecretRevision.Limit ||
                 e.History.Any(v => v == null || v.Id == Guid.Empty || v.Fields == null || v.Fields.Any(string.IsNullOrWhiteSpace) || string.IsNullOrWhiteSpace(v.Name) ||
-                    v.Details == null || !ProjectSecret.HasContent(e.Title.Kind, v.Value, v.Details.Login, v.Details.Service) ||
-                    v.Passphrase == null || v.PrivateNote == null || !Totp.ValidFor(e.Title.Kind, v.TotpKey)) ||
+                    v.Kind is { } kind && kind != e.Title.Kind && !ProjectSecret.IsCredentialChange(kind, e.Title.Kind) ||
+                    v.Details == null || !ProjectSecret.HasContent(v.Kind ?? e.Title.Kind, v.Value, v.Details.Login, v.Details.Service) ||
+                    v.Passphrase == null || v.PrivateNote == null || !Totp.ValidFor(v.Kind ?? e.Title.Kind, v.TotpKey)) ||
                 e.History.DistinctBy(v => v.Id).Count() != e.History.Length) ||
             Projects.Any(p => p == null || p.Entries == null)) throw Invalid();
         var ids = Secrets.Select(e => e.Title.Id).ToHashSet();

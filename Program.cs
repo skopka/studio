@@ -342,8 +342,7 @@ internal sealed partial class StudioWindow : Window
 
     private void Page(string heading, Guid? entry = null)
     {
-        displayEntry = null;
-        returnToCard = null;
+        ClearPageState();
         if (section != sopsNav) RememberPage(entry);
         hasChanges = null;
         RefreshSessionActions();

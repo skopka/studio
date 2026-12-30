@@ -251,6 +251,8 @@ internal static class FolderWindowTests
         Console.WriteLine("PASS: native JSON/YAML folding, original offsets, gutter and search");
         await Press("Основное меню");
         await Press("Мои секреты");
+        Field<TextBox>("Поиск записей").Text = "Bookmark";
+        await Idle();
         await Press("Импорт");
         var mode = Field<ComboBox>("Куда импортировать");
         if (mode.SelectedIndex != 0) throw new Exception("Changed default destination");
@@ -281,6 +283,10 @@ internal static class FolderWindowTests
             .Any(t => t.Text == "Будет добавлено папок: 4.")) throw new Exception("Preview mismatch");
         await Press("Импортировать");
         await WaitFor(() => Active() == window && manager.CurrentProject?.Name == "Infrastructure");
+        if (Field<TextBox>("Поиск записей").Text != "Bookmark" || Field<ListBox>("Записи").ItemCount != 1)
+            throw new Exception("Import reset the search");
+        Field<TextBox>("Поиск записей").Text = "";
+        await Idle();
         var picker = Field<Button>("Выбор проекта");
         var projects = (MenuFlyout)picker.Flyout;
         projects.ShowAt(picker);
@@ -516,8 +522,16 @@ internal static class FolderWindowTests
         await Press("Изменить папку");
         Field<TextBox>("Название папки").Text = "Renamed";
         await Press("Сохранить");
+        if (Field<TextBox>("Поиск записей").Text != "Test folder" || tree.ItemCount != 0)
+            throw new Exception("Renaming a folder reset the search or kept stale matches");
+        Field<TextBox>("Поиск записей").Text = "Renamed";
+        await Idle();
+        tree.SelectedItem = Folder(added.Id);
+        await Idle();
         await Press("Удалить папку");
         await Press("Удалить");
+        if (Field<TextBox>("Поиск записей").Text != "Renamed" || tree.ItemCount != 0)
+            throw new Exception("Deleting a folder reset the search or kept stale matches");
         if (manager.Folders.Any(f => f.Id == added.Id) || manager.AllTitles.Length != 4 ||
             manager.Folders.Single(f => f.Id == added.ParentId).Entries.Length != 1) throw new Exception("Delete lost the entry");
         var secure = manager.SaveEntry(new ProjectSecret(new SecretTitle(Guid.Empty, "Infrastructure", "Private", SecretKind.Note),
